@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { createCityEventMonitor } from '../utils/cityEventMonitor';
 import {
   applyProfileMemory, clearAgentConversation, loadAgentMemory, memoryContext,
@@ -43,6 +43,7 @@ function dedupeProactiveMessages(items = []) {
 }
 const restoredMessages = dedupeProactiveMessages(memory.value.messages);
 const messages = ref(restoredMessages.length ? restoredMessages : [welcomeMessage]);
+const visibleMessages = computed(() => messages.value.slice(-32));
 if (restoredMessages.length !== memory.value.messages.length) {
   memory.value = saveAgentMemory({ ...memory.value, messages: restoredMessages });
 }
@@ -146,7 +147,9 @@ async function postQwen(payload) {
   return data;
 }
 
-const historyMessages = () => messages.value.map(({ role, content: text }) => ({ role, content: text }));
+const historyMessages = () => messages.value
+  .slice(-20)
+  .map(({ role, content: text }) => ({ role, content: text }));
 
 function buildAgentContext() {
   return {
@@ -409,7 +412,7 @@ onBeforeUnmount(() => {
       </section>
 
       <div ref="messageList" class="messages">
-        <div v-for="(message,index) in messages" :key="index" class="message" :class="[message.role,{ error:message.error, proactive:message.proactive }]">
+        <div v-for="(message,index) in visibleMessages" :key="`${messages.length - visibleMessages.length + index}-${message.ts || ''}`" class="message" :class="[message.role,{ error:message.error, proactive:message.proactive }]">
           <span class="avatar">{{ message.proactive ? '⚡' : (message.role === 'assistant' ? 'Q' : '你') }}</span>
           <div class="message-body">
             <em v-if="message.proactive" class="proactive-tag" :class="message.level">{{ eventLevelName[message.level] || '情报' }} · 主动推送</em>

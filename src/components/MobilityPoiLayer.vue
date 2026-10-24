@@ -29,6 +29,8 @@ let popup = null;
 let interactionsBound = false;
 let moveTimer = null;
 let requestVersion = 0;
+let lastLoadedBounds = null;
+let lastLoadedAt = 0;
 
 const isLoading = computed(() => loading.parking || loading.charging);
 const visibleCount = computed(() => Object.entries(facilities)
@@ -241,7 +243,31 @@ function currentBounds() {
   };
 }
 
-async function loadFacilities(kind, bounds, version) {
+function viewportLimit() {
+  const zoom = Number(boundMap?.getZoom?.() || 11);
+  if (zoom < 11.5) return 100;
+  if (zoom < 13) return 150;
+  if (zoom < 15) return 250;
+  return 400;
+}
+
+function viewportCovered(bounds) {
+  if (!lastLoadedBounds || Date.now() - lastLoadedAt > 2 * 60 * 1000) return false;
+  const centerLng = (bounds.west + bounds.east) / 2;
+  const centerLat = (bounds.south + bounds.north) / 2;
+  const oldWidth = lastLoadedBounds.east - lastLoadedBounds.west;
+  const oldHeight = lastLoadedBounds.north - lastLoadedBounds.south;
+  const newWidth = bounds.east - bounds.west;
+  const newHeight = bounds.north - bounds.south;
+  return centerLng > lastLoadedBounds.west + oldWidth * 0.2
+    && centerLng < lastLoadedBounds.east - oldWidth * 0.2
+    && centerLat > lastLoadedBounds.south + oldHeight * 0.2
+    && centerLat < lastLoadedBounds.north - oldHeight * 0.2
+    && newWidth <= oldWidth * 1.15
+    && newHeight <= oldHeight * 1.15;
+}
+
+async function loadFacilities(kind, bounds, version, maxItems) {
   if (loading[kind] || !bounds) return;
   loading[kind] = true;
   error.value = '';
@@ -251,7 +277,8 @@ async function loadFacilities(kind, bounds, version) {
       facilityConfig[kind].keyword,
       bounds,
       '武汉市',
-      value => { if (version === requestVersion) progress[kind] = value; }
+      value => { if (version === requestVersion) progress[kind] = value; },
+      { maxItems, shouldContinue: () => version === requestVersion && props.active }
     );
     if (version !== requestVersion) return;
     facilities[kind] = result.items;
@@ -260,26 +287,28 @@ async function loadFacilities(kind, bounds, version) {
   } catch (requestError) {
     if (version === requestVersion) error.value = requestError.message || '出行设施数据加载失败。';
   } finally {
-    if (version === requestVersion) {
-      loading[kind] = false;
-      syncMap();
-    }
+    if (version === requestVersion) loading[kind] = false;
   }
 }
 
-async function loadEnabledFacilities() {
+async function loadEnabledFacilities(force = false) {
   const bounds = currentBounds();
   if (!props.active || !bounds) return;
+  if (!force && viewportCovered(bounds)) return;
   if (isLoading.value) {
     scheduleViewportLoad(650);
     return;
   }
   const version = ++requestVersion;
+  const maxItems = viewportLimit();
   // 与高德 POI QPS 限制保持一致：类别之间也按顺序请求，避免并发触发限流。
   for (const kind of Object.keys(facilityConfig).filter(kind => enabled[kind])) {
-    await loadFacilities(kind, bounds, version);
+    await loadFacilities(kind, bounds, version, maxItems);
     if (version !== requestVersion) return;
   }
+  lastLoadedBounds = bounds;
+  lastLoadedAt = Date.now();
+  syncMap();
 }
 
 async function toggleFacility(kind) {
@@ -304,6 +333,7 @@ function handleStyleLoad() {
 
 function detachMap() {
   if (!boundMap) return;
+  requestVersion += 1;
   window.clearTimeout(moveTimer);
   boundMap.off('style.load', handleStyleLoad);
   boundMap.off('moveend', handleMoveEnd);
@@ -312,6 +342,8 @@ function detachMap() {
   popup?.remove();
   popup = null;
   boundMap = null;
+  lastLoadedBounds = null;
+  lastLoadedAt = 0;
 }
 
 function attachMap(nextMap) {
@@ -361,7 +393,7 @@ defineExpose({ setFacilities, getAgentContext });
   <section class="mobility-poi" aria-label="出行设施图层">
     <div class="poi-heading">
       <div><small>MOBILITY LAYER</small><strong>出行设施</strong></div>
-      <button title="刷新当前视野设施数据" :disabled="isLoading" @click="loadEnabledFacilities">↻</button>
+      <button title="刷新当前视野设施数据" :disabled="isLoading" @click="loadEnabledFacilities(true)">↻</button>
     </div>
     <div class="facility-switches">
       <button :class="{ active: enabled.parking }" :aria-pressed="enabled.parking" @click="toggleFacility('parking')">
@@ -373,8 +405,8 @@ defineExpose({ setFacilities, getAgentContext });
     </div>
     <p v-if="isLoading" class="poi-status">正在加载当前视野设施… {{ progressText }}</p>
     <p v-else-if="error" class="poi-status error">{{ error }}</p>
-    <p v-else class="poi-status">当前视野已加载 {{ visibleCount }} 个地点{{ capped.parking || capped.charging ? '（单类超 1000 条，请放大继续查看）' : '' }}</p>
-    <p class="poi-note">缩小时自动聚合，放大后展开单点；拖动地图会加载新视野的全部可获取 POI，不包含实时空位或充电枪状态。</p>
+    <p v-else class="poi-status">当前视野已加载 {{ visibleCount }} 个地点{{ capped.parking || capped.charging ? '（已智能抽取，放大可查看更多）' : '' }}</p>
+    <p class="poi-note">停车场与充电站均保持开启；系统按缩放级别控制点位密度，并复用已覆盖视野的数据，不包含实时空位或充电枪状态。</p>
   </section>
 </template>
 

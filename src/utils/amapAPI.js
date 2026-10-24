@@ -174,9 +174,19 @@ export const searchPOI = async (keyword, city = '全国') => {
  * 读取当前地图视野内的全部可分页 POI，并转换为 Mapbox 使用的 WGS84 坐标。
  * 高德单次区域检索最多可返回 1000 条，因此调用方应在地图移动后按视野重新请求。
  */
-export async function searchPOIsInBounds(keyword, bounds, city = '武汉市', onProgress = () => {}) {
+export async function searchPOIsInBounds(
+  keyword,
+  bounds,
+  city = '武汉市',
+  onProgress = () => {},
+  options = {}
+) {
   const { west, south, east, north } = bounds || {};
   if (![west, south, east, north].every(Number.isFinite)) throw new Error('地图视野坐标无效');
+  const maxItems = Math.max(25, Math.min(1000, Number(options.maxItems) || 1000));
+  const shouldContinue = typeof options.shouldContinue === 'function'
+    ? options.shouldContinue
+    : () => true;
 
   const polygon = [
     [west, south], [east, south], [east, north], [west, north]
@@ -196,16 +206,17 @@ export async function searchPOIsInBounds(keyword, bounds, city = '武汉市', on
 
   const firstPage = await requestAmapPoi(makeUrl(1));
   const reportedTotal = Number(firstPage.count || 0);
-  const retrievableTotal = Math.min(reportedTotal, 1000);
+  const retrievableTotal = Math.min(reportedTotal, maxItems);
   const totalPages = Math.max(1, Math.ceil(retrievableTotal / 25));
-  const allPois = [...(firstPage.pois || [])];
-  onProgress({ loaded: allPois.length, total: retrievableTotal, capped: reportedTotal >= 1000 });
+  const allPois = [...(firstPage.pois || [])].slice(0, maxItems);
+  onProgress({ loaded: allPois.length, total: retrievableTotal, available: reportedTotal, capped: reportedTotal > maxItems });
 
   // 区域检索在免费 Key 下存在 QPS 限制，顺序请求比并发请求更稳定。
   for (let page = 2; page <= totalPages; page += 1) {
+    if (!shouldContinue()) break;
     const data = await requestAmapPoi(makeUrl(page));
-    allPois.push(...(data.pois || []));
-    onProgress({ loaded: allPois.length, total: retrievableTotal, capped: reportedTotal >= 1000 });
+    allPois.push(...(data.pois || []).slice(0, maxItems - allPois.length));
+    onProgress({ loaded: allPois.length, total: retrievableTotal, available: reportedTotal, capped: reportedTotal > maxItems });
   }
 
   const uniquePois = new Map();
@@ -215,7 +226,8 @@ export async function searchPOIsInBounds(keyword, bounds, city = '武汉市', on
   return {
     items: [...uniquePois.values()],
     total: retrievableTotal,
-    capped: reportedTotal >= 1000
+    available: reportedTotal,
+    capped: reportedTotal > maxItems
   };
 }
 
