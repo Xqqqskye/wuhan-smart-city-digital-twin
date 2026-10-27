@@ -78,7 +78,7 @@ export function createCityEventMonitor(userOptions = {}) {
           '长时间户外运动前建议再确认一下实时空气状况。'
         ));
       }
-    } else if (shouldEmit('air-good', 'info') && lastSeverity['air'] > SEVERITY.warning) {
+    } else if (lastSeverity['air'] >= SEVERITY.warning && shouldEmit('air-good', 'info')) {
       // 从污染状态恢复后，给一条“好转”情报
       onEvent(makeEvent('air', 'info', `空气已好转：AQI ${aqi}`, '空气质量恢复优良，适合户外活动。', ''));
       lastSeverity['air'] = 0;
@@ -115,13 +115,13 @@ export function createCityEventMonitor(userOptions = {}) {
   }
 
   async function pollOnce() {
-    if (polling) return;
+    if (polling || (typeof document !== 'undefined' && document.hidden)) return;
     polling = true;
     try {
       const air = await executeCityQuery({ type: 'query_air_quality' }, options.city);
       if (air?.data) evaluateAir(air.data);
     } catch { /* 空气数据不可用时静默跳过本轮 */ }
-    try {
+    if (options.hasRealtimeTraffic?.()) try {
       const traffic = await executeCityQuery({
         type: 'call_external_tool',
         args: { tool: 'realtime_traffic', arguments: { city: options.city } }

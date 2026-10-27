@@ -28,9 +28,13 @@ let boundMap = null;
 let popup = null;
 let interactionsBound = false;
 let moveTimer = null;
+let styleTimer = null;
+let loadController = null;
 let requestVersion = 0;
 let lastLoadedBounds = null;
 let lastLoadedAt = 0;
+const viewportZoom = ref(0);
+let lastLoadedKinds = '';
 
 const isLoading = computed(() => loading.parking || loading.charging);
 const visibleCount = computed(() => Object.entries(facilities)
@@ -85,7 +89,8 @@ function removeLayers() {
 }
 
 function ensureLayers() {
-  if (!boundMap?.isStyleLoaded?.() || !props.active) return false;
+  if (!boundMap || !props.active) return false;
+  if (!boundMap.getSource(sourceId) && !boundMap.isStyleLoaded()) return false;
   if (!boundMap.getSource(sourceId)) {
     boundMap.addSource(sourceId, {
       type: 'geojson',
@@ -195,9 +200,10 @@ function expandCluster(event) {
   const feature = event.features?.[0];
   const clusterId = Number(feature?.properties?.cluster_id);
   if (!Number.isFinite(clusterId)) return;
-  boundMap.getSource(sourceId)?.getClusterExpansionZoom(clusterId, (sourceError, zoom) => {
-    if (sourceError || !boundMap) return;
-    boundMap.easeTo({ center: feature.geometry.coordinates, zoom, duration: 500 });
+  const clickedMap = boundMap;
+  clickedMap.getSource(sourceId)?.getClusterExpansionZoom(clusterId, (sourceError, zoom) => {
+    if (sourceError || boundMap !== clickedMap || !props.active) return;
+    clickedMap.easeTo({ center: feature.geometry.coordinates, zoom, duration: 500 });
   });
 }
 
@@ -246,14 +252,14 @@ function currentBounds() {
 function viewportLimit() {
   const zoom = Number(boundMap?.getZoom?.() || 11);
   // 设施点优先保证交互流畅；放大后再逐级增加密度。
-  if (zoom < 11.5) return 60;
-  if (zoom < 13) return 90;
-  if (zoom < 15) return 120;
-  return 200;
+  if (zoom < 12) return 25;
+  if (zoom < 14) return 50;
+  return 100;
 }
 
 function viewportCovered(bounds) {
-  if (!lastLoadedBounds || Date.now() - lastLoadedAt > 2 * 60 * 1000) return false;
+  if (!lastLoadedBounds || Date.now() - lastLoadedAt > 2 * 60 * 1000
+      || lastLoadedKinds !== Object.keys(enabled).filter(kind => enabled[kind]).join(',')) return false;
   const centerLng = (bounds.west + bounds.east) / 2;
   const centerLat = (bounds.south + bounds.north) / 2;
   const oldWidth = lastLoadedBounds.east - lastLoadedBounds.west;
@@ -268,25 +274,30 @@ function viewportCovered(bounds) {
     && newHeight <= oldHeight * 1.15;
 }
 
-async function loadFacilities(kind, bounds, version, maxItems) {
+async function loadFacilities(kind, bounds, version, maxItems, signal) {
   if (loading[kind] || !bounds) return;
   loading[kind] = true;
-  error.value = '';
   progress[kind] = { loaded: 0, total: 0 };
   try {
     const result = await searchPOIsInBounds(
       facilityConfig[kind].keyword,
       bounds,
       '武汉市',
-      value => { if (version === requestVersion) progress[kind] = value; },
-      { maxItems, shouldContinue: () => version === requestVersion && props.active }
+      value => {
+        if (version !== requestVersion) return;
+        progress[kind] = value;
+        if (value.items) {
+          facilities[kind] = value.items;
+          syncMap();
+        }
+      },
+      { maxItems, signal, shouldContinue: () => version === requestVersion && props.active && enabled[kind] && !signal.aborted }
     );
     if (version !== requestVersion) return;
     facilities[kind] = result.items;
     capped[kind] = result.capped;
-    if (!facilities[kind].length) error.value = '当前地图视野内没有找到相关设施。';
   } catch (requestError) {
-    if (version === requestVersion) error.value = requestError.message || '出行设施数据加载失败。';
+    if (version === requestVersion && requestError.name !== 'AbortError') error.value = requestError.message || '出行设施数据加载失败。';
   } finally {
     if (version === requestVersion) loading[kind] = false;
   }
@@ -294,28 +305,44 @@ async function loadFacilities(kind, bounds, version, maxItems) {
 
 async function loadEnabledFacilities(force = false) {
   const bounds = currentBounds();
-  if (!props.active || !bounds) return;
+  if (!props.active || !bounds || document.hidden || boundMap.isMoving()) return;
+  viewportZoom.value = boundMap.getZoom();
+  if (viewportZoom.value < 10 || !Object.values(enabled).some(Boolean)) return;
   if (!force && viewportCovered(bounds)) return;
-  if (isLoading.value) {
-    scheduleViewportLoad(650);
-    return;
-  }
+  if (isLoading.value) return;
   const version = ++requestVersion;
+  error.value = '';
+  loadController = new AbortController();
+  const signal = loadController.signal;
   const maxItems = viewportLimit();
   // 与高德 POI QPS 限制保持一致：类别之间也按顺序请求，避免并发触发限流。
   for (const kind of Object.keys(facilityConfig).filter(kind => enabled[kind])) {
-    await loadFacilities(kind, bounds, version, maxItems);
+    await loadFacilities(kind, bounds, version, maxItems, signal);
     if (version !== requestVersion) return;
   }
-  lastLoadedBounds = bounds;
-  lastLoadedAt = Date.now();
+  if (!error.value) {
+    lastLoadedBounds = bounds;
+    lastLoadedAt = Date.now();
+    lastLoadedKinds = Object.keys(enabled).filter(kind => enabled[kind]).join(',');
+  }
   syncMap();
 }
 
 async function toggleFacility(kind) {
+  cancelLoad();
   enabled[kind] = !enabled[kind];
-  if (enabled[kind]) await loadEnabledFacilities();
   syncMap();
+  if (enabled[kind]) scheduleViewportLoad();
+}
+
+function cancelLoad() {
+  if (isLoading.value) lastLoadedBounds = null;
+  requestVersion += 1;
+  loadController?.abort();
+  loadController = null;
+  loading.parking = false;
+  loading.charging = false;
+  window.clearTimeout(moveTimer);
 }
 
 function scheduleViewportLoad(delay = 450) {
@@ -325,19 +352,24 @@ function scheduleViewportLoad(delay = 450) {
 }
 
 function handleMoveEnd() {
+  viewportZoom.value = boundMap?.getZoom() || 0;
   scheduleViewportLoad();
 }
 
+function handleMoveStart() { cancelLoad(); }
+
 function handleStyleLoad() {
-  window.setTimeout(syncMap, 80);
+  window.clearTimeout(styleTimer);
+  styleTimer = window.setTimeout(() => { syncMap(); scheduleViewportLoad(); }, 80);
 }
 
 function detachMap() {
   if (!boundMap) return;
-  requestVersion += 1;
-  window.clearTimeout(moveTimer);
+  cancelLoad();
+  window.clearTimeout(styleTimer);
   boundMap.off('style.load', handleStyleLoad);
   boundMap.off('moveend', handleMoveEnd);
+  boundMap.off('movestart', handleMoveStart);
   unbindInteractions();
   removeLayers();
   popup?.remove();
@@ -354,10 +386,12 @@ function attachMap(nextMap) {
   if (!boundMap) return;
   boundMap.on('style.load', handleStyleLoad);
   boundMap.on('moveend', handleMoveEnd);
+  boundMap.on('movestart', handleMoveStart);
   syncMap();
 }
 
 async function setFacilities(kinds = []) {
+  cancelLoad();
   const requested = new Set((Array.isArray(kinds) ? kinds : []).filter(kind => kind in facilityConfig));
   Object.keys(facilityConfig).forEach(kind => { enabled[kind] = requested.has(kind); });
   syncMap();
@@ -382,6 +416,7 @@ function getAgentContext() {
 watch(() => props.map, attachMap, { immediate: true });
 watch(() => props.active, active => {
   if (active) scheduleViewportLoad(1900);
+  else cancelLoad();
   syncMap();
 }, { immediate: true });
 
@@ -406,8 +441,9 @@ defineExpose({ setFacilities, getAgentContext });
     </div>
     <p v-if="isLoading" class="poi-status">正在加载当前视野设施… {{ progressText }}</p>
     <p v-else-if="error" class="poi-status error">{{ error }}</p>
-    <p v-else class="poi-status">当前视野已加载 {{ visibleCount }} 个地点{{ capped.parking || capped.charging ? '（已智能抽取，放大可查看更多）' : '' }}</p>
-    <p class="poi-note">停车场与充电站均保持开启；系统按缩放级别控制点位密度，并复用已覆盖视野的数据，不包含实时空位或充电枪状态。</p>
+    <p v-else-if="viewportZoom < 10" class="poi-status">放大到街区后自动加载停车场与充电站</p>
+    <p v-else class="poi-status">当前视野已加载 {{ visibleCount }} 个地点{{ capped.parking || capped.charging ? '（放大可查看更多）' : '' }}</p>
+    <p class="poi-note">按当前视野加载，点击聚合圆点可展开；可开关设施类别。不包含实时空位或充电枪状态。</p>
   </section>
 </template>
 

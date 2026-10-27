@@ -512,16 +512,18 @@ function cityConnectorProxy(env) {
 }
 
 function amapProxy(env) {
-  const amapKey = String(env.VITE_AMAP_KEY || env.AMAP_WEB_SERVICE_KEY || '').trim()
+  const amapKey = String(env.AMAP_WEB_SERVICE_KEY || env.VITE_AMAP_KEY || '').trim()
   const amapBase = String(env.AMAP_API_BASE || 'https://restapi.amap.com').replace(/\/$/, '')
-  const allowedPrefixes = [
+  const cache = new Map()
+  const allowedPaths = new Set([
     '/v3/ip',
-    '/v3/place/',
-    '/v3/weather/',
-    '/v3/geocode/',
-    '/v3/direction/',
-    '/v5/direction/'
-  ]
+    '/v3/place/text', '/v3/place/polygon',
+    '/v3/weather/weatherInfo',
+    '/v3/geocode/geo', '/v3/geocode/regeo',
+    '/v3/direction/driving',
+    '/v5/direction/driving', '/v5/direction/walking',
+    '/v5/direction/bicycling', '/v5/direction/transit/integrated'
+  ])
 
   const sendJson = (res, status, body) => {
     res.statusCode = status
@@ -533,19 +535,24 @@ function amapProxy(env) {
   const middleware = async (req, res, next) => {
     const requestUrl = new URL(req.url, 'http://localhost')
     const pathname = requestUrl.pathname
-    if (!pathname.startsWith('/api/amap')) return next()
+    if (pathname !== '/api/amap' && !pathname.startsWith('/api/amap/')) return next()
     if (req.method !== 'GET') return sendJson(res, 405, { status: '0', info: '高德代理仅支持 GET 请求', infocode: '405' })
     if (!amapKey) return sendJson(res, 503, { status: '0', info: '高德 Web 服务 Key 未配置', infocode: '10001' })
 
     const upstreamPath = pathname.slice('/api/amap'.length) || '/'
-    if (!allowedPrefixes.some(prefix => upstreamPath === prefix || upstreamPath.startsWith(prefix))) {
+    if (!allowedPaths.has(upstreamPath)) {
       return sendJson(res, 404, { status: '0', info: '高德接口不在代理白名单中', infocode: '404' })
     }
 
     const query = new URLSearchParams(requestUrl.search)
     query.set('key', amapKey)
     const targetUrl = `${amapBase}${upstreamPath}?${query.toString()}`
+    const ttl = upstreamPath.startsWith('/v3/place/') ? 120000 : upstreamPath.startsWith('/v3/weather/') ? 300000 : 0
+    const cached = cache.get(targetUrl)
+    if (ttl && cached && Date.now() - cached.at < ttl) return sendJson(res, 200, cached.data)
     const controller = new AbortController()
+    const cancel = () => { if (!res.writableEnded) controller.abort() }
+    res.on('close', cancel)
     const timeout = setTimeout(() => controller.abort(), 12000)
     try {
       const upstream = await fetch(targetUrl, {
@@ -554,9 +561,15 @@ function amapProxy(env) {
       })
       const body = await upstream.text()
       let parsed
-      try { parsed = JSON.parse(body) } catch { parsed = { status: '0', info: '高德返回了无法解析的数据', raw: body.slice(0, 500) } }
+      try { parsed = JSON.parse(body) } catch { parsed = { status: '0', info: '高德返回了无法解析的数据' } }
+      if (ttl && upstream.ok && parsed.status === '1') {
+        cache.set(targetUrl, { at: Date.now(), data: parsed })
+        if (cache.size > 150) cache.delete(cache.keys().next().value)
+      }
+      if (res.destroyed) return
       return sendJson(res, upstream.ok ? 200 : 502, parsed)
     } catch (error) {
+      if (res.destroyed) return
       const timedOut = error?.name === 'AbortError'
       return sendJson(res, 502, {
         status: '0',
@@ -565,6 +578,7 @@ function amapProxy(env) {
       })
     } finally {
       clearTimeout(timeout)
+      res.off('close', cancel)
     }
   }
 

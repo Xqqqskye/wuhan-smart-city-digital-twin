@@ -1,10 +1,11 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import mapboxgl from 'mapbox-gl';
-import { amapKey, gcj02ToWgs84, getAmapRoute, searchPOI, wgs84ToGcj02 } from '@/utils/amapAPI';
+import { gcj02ToWgs84, getAmapRoute, searchPOI, wgs84ToGcj02 } from '@/utils/amapAPI';
 
 const props = defineProps({
-  map: { type: Object, default: null }
+  map: { type: Object, default: null },
+  active: { type: Boolean, default: true }
 });
 
 const profiles = [
@@ -40,6 +41,9 @@ let abortController = null;
 let pickHandler = null;
 let styleHandler = null;
 let searchTimer = null;
+let searchController = null;
+let blurTimer = null;
+let styleTimer = null;
 let searchRequestId = 0;
 let routeRequestId = 0;
 
@@ -94,6 +98,9 @@ function invalidateWaypoint(type) {
 
 function handlePlaceInput(type) {
   window.clearTimeout(searchTimer);
+  searchController?.abort();
+  const requestId = ++searchRequestId;
+  setSuggestions(type, []);
   invalidateWaypoint(type);
   const query = queryFor(type).trim();
   activeSearch.value = type;
@@ -102,22 +109,32 @@ function handlePlaceInput(type) {
     searching.value = false;
     return;
   }
-  const requestId = ++searchRequestId;
+  searchController = new AbortController();
+  const signal = searchController.signal;
   searchTimer = window.setTimeout(async () => {
     searching.value = true;
-    const results = await searchPOI(query, '武汉市');
-    if (requestId === searchRequestId) {
-      setSuggestions(type, results.slice(0, 6));
-      searching.value = false;
+    try {
+      const results = await searchPOI(query, '武汉市', { signal });
+      if (requestId === searchRequestId) setSuggestions(type, results.slice(0, 6));
+    } catch (requestError) {
+      if (requestId === searchRequestId && requestError.name !== 'AbortError') error.value = requestError.message;
+    } finally {
+      if (requestId === searchRequestId) searching.value = false;
     }
   }, 280);
 }
 
 function hideSuggestions() {
-  window.setTimeout(() => { activeSearch.value = ''; }, 180);
+  window.clearTimeout(blurTimer);
+  blurTimer = window.setTimeout(() => { activeSearch.value = ''; }, 180);
 }
 
 function choosePlace(type, place) {
+  searchRequestId += 1;
+  searchController?.abort();
+  window.clearTimeout(searchTimer);
+  searching.value = false;
+  clearRouteResults();
   if (type === 'origin') {
     origin.value = place.location;
     originAmap.value = place.gcjLocation || wgs84ToGcj02(...place.location);
@@ -139,7 +156,7 @@ function chooseFirstSuggestion(type) {
   if (first) choosePlace(type, first);
 }
 
-async function resolveWaypoint(type) {
+async function resolveWaypoint(type, requestId, signal) {
   const current = type === 'origin' ? origin.value : destination.value;
   if (current) {
     if (type === 'origin' && !originAmap.value) originAmap.value = wgs84ToGcj02(...current);
@@ -148,7 +165,8 @@ async function resolveWaypoint(type) {
   }
 
   const query = queryFor(type).trim();
-  const results = await searchPOI(query, '武汉市');
+  const results = await searchPOI(query, '武汉市', { signal });
+  if (signal.aborted || requestId !== routeRequestId) throw new DOMException('路线请求已取消', 'AbortError');
   const place = results[0];
   if (!place?.location) throw new Error(`未找到${type === 'origin' ? '起点' : '终点'}“${query}”，请换个名称重试`);
 
@@ -359,7 +377,7 @@ function stopPicking() {
 }
 
 function handleMapPick(event) {
-  if (!selecting.value) return;
+  if (!props.active || !selecting.value) return;
   const point = [event.lngLat.lng, event.lngLat.lat];
   if (selecting.value === 'origin') {
     origin.value = point;
@@ -379,7 +397,7 @@ function handleMapPick(event) {
 }
 
 function swapPoints() {
-  if (!origin.value && !destination.value) return;
+  if (!originQuery.value && !destinationQuery.value) return;
   const previousOrigin = origin.value;
   const previousOriginAmap = originAmap.value;
   const previousOriginQuery = originQuery.value;
@@ -390,9 +408,9 @@ function swapPoints() {
   originQuery.value = destinationQuery.value;
   destinationQuery.value = previousOriginQuery;
   if (origin.value) setMarker('origin', origin.value);
-  else originMarker?.remove();
+  else { originMarker?.remove(); originMarker = null; }
   if (destination.value) setMarker('destination', destination.value);
-  else destinationMarker?.remove();
+  else { destinationMarker?.remove(); destinationMarker = null; }
   clearRouteResults();
 }
 
@@ -436,6 +454,10 @@ function updateRouteData() {
   else ensureRouteLayers();
 }
 
+function restoreRouteLayers() {
+  if (routes.value.length && boundMap && !boundMap.getLayer(routeLayerIds[1])) ensureRouteLayers();
+}
+
 function fitSelectedRoute() {
   const coordinates = selectedSummary.value?.geometry?.coordinates;
   if (!boundMap || !coordinates?.length) return;
@@ -443,7 +465,12 @@ function fitSelectedRoute() {
     (box, coordinate) => box.extend(coordinate),
     new mapboxgl.LngLatBounds(coordinates[0], coordinates[0])
   );
-  boundMap.fitBounds(bounds, { padding: { top: 90, right: 380, bottom: 70, left: 300 }, duration: 800, maxZoom: 16 });
+  const { clientWidth: width, clientHeight: height } = boundMap.getContainer();
+  const wide = width >= 1000;
+  boundMap.fitBounds(bounds, {
+    padding: { top: Math.min(90, height * .15), right: wide ? 370 : 24, bottom: 50, left: wide ? 310 : 24 },
+    pitch: 0, duration: 650, maxZoom: 16
+  });
 }
 
 function selectRoute(index) {
@@ -457,25 +484,24 @@ async function requestRoute() {
     error.value = '请输入起点和终点';
     return { ok: false, message: error.value };
   }
-  if (!amapKey) {
-    error.value = '高德 Web 服务 Key 未配置，无法计算路线';
-    return { ok: false, message: error.value };
-  }
   abortController?.abort();
   abortController = new AbortController();
+  const signal = abortController.signal;
   loading.value = true;
   error.value = '';
   window.clearTimeout(searchTimer);
+  searchController?.abort();
   searchRequestId += 1;
   searching.value = false;
   activeSearch.value = '';
   const requestId = ++routeRequestId;
   try {
     await Promise.all([
-      resolveWaypoint('origin'),
-      resolveWaypoint('destination')
+      resolveWaypoint('origin', requestId, signal),
+      resolveWaypoint('destination', requestId, signal)
     ]);
-    const route = await getAmapRoute(profile.value, originAmap.value, destinationAmap.value, { waypoints: waypointAmap.value });
+    if (requestId !== routeRequestId || signal.aborted) return;
+    const route = await getAmapRoute(profile.value, originAmap.value, destinationAmap.value, { waypoints: waypointAmap.value, signal });
     if (requestId !== routeRequestId) return;
     routes.value = profile.value === 'transit'
       ? parseTransitRoutes(route)
@@ -520,6 +546,7 @@ async function planRoute({ origin: originName, destination: destinationName, way
     await nextTick();
   }
   clearRoute();
+  const planId = routeRequestId;
   if (Array.isArray(originName)) {
     origin.value = originName.slice(0, 2);
     originAmap.value = wgs84ToGcj02(...origin.value);
@@ -545,6 +572,7 @@ async function planRoute({ origin: originName, destination: destinationName, way
       if (!results[0]?.gcjLocation) throw new Error(`未找到途经点“${name}”`);
       return results[0].gcjLocation;
     }));
+    if (planId !== routeRequestId) throw new Error('路线已更改，请重新规划');
     waypointAmap.value = places;
   }
   const result = await requestRoute();
@@ -565,6 +593,10 @@ function getAgentContext() {
 }
 
 function clearRoute() {
+  searchRequestId += 1;
+  searchController?.abort();
+  window.clearTimeout(searchTimer);
+  searching.value = false;
   clearRouteResults();
   stopPicking();
   origin.value = null;
@@ -588,23 +620,32 @@ function detachMap() {
   if (!boundMap) return;
   if (pickHandler) boundMap.off('click', pickHandler);
   if (styleHandler) boundMap.off('style.load', styleHandler);
+  boundMap.off('idle', restoreRouteLayers);
   clearRoute();
   window.clearTimeout(searchTimer);
+  window.clearTimeout(blurTimer);
+  window.clearTimeout(styleTimer);
   boundMap = null;
 }
 
 function attachMap(map) {
-  if (!map || map === boundMap) return;
+  if (map === boundMap) return;
   detachMap();
+  if (!map) return;
   boundMap = map;
   pickHandler = handleMapPick;
-  styleHandler = () => window.setTimeout(ensureRouteLayers, 120);
+  styleHandler = () => {
+    window.clearTimeout(styleTimer);
+    styleTimer = window.setTimeout(ensureRouteLayers, 120);
+  };
   boundMap.on('click', pickHandler);
   boundMap.on('style.load', styleHandler);
+  boundMap.on('idle', restoreRouteLayers);
 }
 
 watch(() => props.map, attachMap, { immediate: true });
 watch(profile, clearRouteResults);
+watch(() => props.active, active => { if (!active) stopPicking(); });
 onBeforeUnmount(detachMap);
 
 defineExpose({ planRoute, clearRoute, getAgentContext });

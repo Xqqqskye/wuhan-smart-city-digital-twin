@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { createCityEventMonitor } from '../utils/cityEventMonitor';
 import {
   applyProfileMemory, clearAgentConversation, loadAgentMemory, memoryContext,
@@ -60,6 +60,8 @@ const lastCheckAt = ref(null);
 let monitor = null;
 let persistenceTimer = null;
 let cloudSyncTimer = null;
+let disposed = false;
+const pendingRequests = new Set();
 
 const actionName = action => action?.label || ({
   enter_city: '进入武汉', show_globe: '返回地球', fly_to: '定位地点',
@@ -140,7 +142,8 @@ async function postQwen(payload) {
   let lastError;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 45 * 1000);
+    pendingRequests.add(controller);
+    const timeout = window.setTimeout(() => controller.abort(), 35 * 1000);
     try {
       const response = await fetch('/api/qwen', {
         method: 'POST',
@@ -155,10 +158,12 @@ async function postQwen(payload) {
       return data;
     } catch (error) {
       lastError = error;
-      if (attempt === 0 && (error?.name === 'AbortError' || /fetch|network/i.test(error?.message || ''))) {
+      if (!disposed && attempt === 0 && /fetch|network/i.test(error?.message || '')) {
         continue;
       }
+      break;
     } finally {
+      pendingRequests.delete(controller);
       window.clearTimeout(timeout);
     }
   }
@@ -210,13 +215,14 @@ async function send(preset = '') {
     let data = await postQwen({ messages: historyMessages(), context: buildAgentContext() });
     for (let round = 0; round < 3; round += 1) {
       const actions = Array.isArray(data.actions) ? data.actions : [];
-      const assistantMessage = {
+      if (disposed) return;
+      const assistantMessage = reactive({
         role: 'assistant',
         content: data.content,
         plan: Array.isArray(data.plan) ? data.plan : [],
         sources: actions.length ? [] : gatheredSources,
         actionRuns: actions.map(action => ({ label: actionName(action), status: 'pending', detail: '等待执行' }))
-      };
+      });
       messages.value.push(assistantMessage);
       await nextTick();
       scrollToBottom();
@@ -243,7 +249,7 @@ async function send(preset = '') {
       });
     }
   } catch (error) {
-    messages.value.push({ role: 'assistant', error: true, content: error.message });
+    if (!disposed) messages.value.push({ role: 'assistant', error: true, content: error.message });
   } finally {
     sending.value = false;
     await nextTick();
@@ -373,20 +379,29 @@ watch(collapsed, isCollapsed => {
   }
 });
 
+watch(() => props.cityMode, active => {
+  if (active) monitor?.start();
+  else monitor?.stop();
+});
+
 onMounted(async () => {
   checkStatus();
   await refreshConnectorStatus();
   await loadCloudMemory();
+  if (disposed) return;
   // 主动巡检：不依赖对话密钥，数据接口本身可用即可运行
   monitor = createCityEventMonitor({
     city: props.city,
+    hasRealtimeTraffic: () => connectorStatus.value.tools.includes('realtime_traffic'),
     onEvent: pushProactiveEvent,
     onPollEnd: ts => { lastCheckAt.value = ts; }
   });
-  monitor.start();
+  if (props.cityMode) monitor.start();
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  pendingRequests.forEach(controller => controller.abort());
   monitor?.stop();
   clearTimeout(persistenceTimer);
   clearTimeout(cloudSyncTimer);

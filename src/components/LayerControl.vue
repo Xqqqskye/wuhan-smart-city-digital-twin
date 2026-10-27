@@ -2,8 +2,10 @@
 import { ref } from 'vue';
 
 const open = ref(false);
-const selectedStyle = ref('standard');
-const enable3D = ref(true);
+const props = defineProps({
+  selectedStyle: { type: String, default: 'standard' },
+  enable3D: { type: Boolean, default: true }
+});
 const styles = [
   { id: 'standard-satellite', name: '新卫星', desc: '现代 3D', tone: 'satellite' },
   { id: 'standard', name: '标准城市', desc: '动态光照', tone: 'standard' },
@@ -17,13 +19,11 @@ const styles = [
 const emit = defineEmits(['change-map-style', 'toggle-3d']);
 
 function chooseStyle(id) {
-  selectedStyle.value = id;
   emit('change-map-style', id);
 }
 
 function toggle3D() {
-  enable3D.value = !enable3D.value;
-  emit('toggle-3d', enable3D.value);
+  emit('toggle-3d', !props.enable3D);
 }
 </script>
 

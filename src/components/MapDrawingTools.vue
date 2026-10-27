@@ -38,6 +38,9 @@ let selectionHandler = null;
 let modeHandler = null;
 let pointerFrame = null;
 let pendingPointer = null;
+let styleTimer = null;
+let lastPointerUpdate = 0;
+let lastCameraUpdate = 0;
 
 const circleSourceId = 'draw-radius-circles';
 const circleFillLayerId = 'draw-radius-circles-fill';
@@ -317,6 +320,10 @@ function initialiseDraw() {
     pendingPointer = event.lngLat;
     if (pointerFrame) return;
     pointerFrame = window.requestAnimationFrame(() => {
+      if (!pendingPointer || !props.active) { pointerFrame = null; return; }
+      const now = performance.now();
+      if (now - lastPointerUpdate < 100) { pointerFrame = null; return; }
+      lastPointerUpdate = now;
       cursorLng.value = pendingPointer.lng.toFixed(6);
       cursorLat.value = pendingPointer.lat.toFixed(6);
       pointerFrame = null;
@@ -324,14 +331,21 @@ function initialiseDraw() {
   };
   mapMoveHandler = () => {
     if (!props.active) return;
+    const now = performance.now();
+    if (now - lastCameraUpdate < 100) return;
+    lastCameraUpdate = now;
     zoom.value = boundMap.getZoom().toFixed(2);
     bearing.value = `${boundMap.getBearing().toFixed(1)}°`;
     pitch.value = `${boundMap.getPitch().toFixed(1)}°`;
   };
-  styleLoadHandler = () => window.setTimeout(() => {
-    syncCircleLayers();
-    instruction.value = '底图已切换，绘图内容已保留';
-  }, 150);
+  styleLoadHandler = () => {
+    window.clearTimeout(styleTimer);
+    styleTimer = window.setTimeout(() => {
+      if (!boundMap || !draw) return;
+      syncCircleLayers();
+      instruction.value = '底图已切换，绘图内容已保留';
+    }, 150);
+  };
   createHandler = handleCreate;
   updateHandler = handleUpdate;
   deleteHandler = handleDelete;
@@ -352,6 +366,7 @@ function initialiseDraw() {
 }
 
 function detachMap() {
+  window.clearTimeout(styleTimer);
   if (!boundMap) return;
   if (loadHandler) boundMap.off('load', loadHandler);
   if (mouseMoveHandler) boundMap.off('mousemove', mouseMoveHandler);
@@ -376,8 +391,9 @@ function detachMap() {
 }
 
 function attachMap(map) {
-  if (!map || map === boundMap) return;
+  if (map === boundMap) return;
   detachMap();
+  if (!map) return;
   boundMap = map;
   if (props.active) initialiseDraw();
 }

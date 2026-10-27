@@ -31,6 +31,7 @@
     
     <!-- 加载状态指示器 -->
     <div v-if="isLoading" class="loading-indicator"></div>
+    <p v-if="searchError" class="search-error" role="status">{{ searchError }}</p>
   </div>
 </template>
 
@@ -48,7 +49,10 @@ const suggestions = ref([]);
 const isLoading = ref(false);
 const selectedCity = ref('武汉市');
 let searchTimer = null;
+let blurTimer = null;
+let searchController = null;
 let requestId = 0;
+const searchError = ref('');
 
 // 定义接收的属性
 const props = defineProps({
@@ -72,11 +76,16 @@ watch(() => props.currentCity, (newCity) => {
 // 处理输入事件，调用搜索API
 const loadSuggestions = async (query, id) => {
   isLoading.value = true;
+  searchController = new AbortController();
+  const signal = searchController.signal;
   try {
-    const results = await searchPOI(query, selectedCity.value);
+    const results = await searchPOI(query, selectedCity.value, { signal });
     if (id === requestId) suggestions.value = results;
-  } catch {
-    if (id === requestId) suggestions.value = [];
+  } catch (error) {
+    if (id === requestId && error.name !== 'AbortError') {
+      suggestions.value = [];
+      searchError.value = error.message;
+    }
   } finally {
     if (id === requestId) isLoading.value = false;
   }
@@ -84,6 +93,10 @@ const loadSuggestions = async (query, id) => {
 
 const handleInput = () => {
   window.clearTimeout(searchTimer);
+  searchController?.abort();
+  searchError.value = '';
+  suggestions.value = [];
+  showSuggestions.value = true;
   if (!searchQuery.value || searchQuery.value.length < 2) {
     requestId += 1;
     suggestions.value = [];
@@ -98,20 +111,28 @@ const handleInput = () => {
 // 清除搜索内容
 const clearSearch = () => {
   window.clearTimeout(searchTimer);
+  searchController?.abort();
   requestId += 1;
+  isLoading.value = false;
+  searchError.value = '';
   searchQuery.value = '';
   suggestions.value = [];
 };
 
 // 延迟隐藏建议列表，避免点击时立即消失
 const hideSuggestions = () => {
-  setTimeout(() => {
+  window.clearTimeout(blurTimer);
+  blurTimer = setTimeout(() => {
     showSuggestions.value = false;
   }, 200);
 };
 
 // 选择建议项并触发跳转
 const selectSuggestion = (suggestion) => {
+  window.clearTimeout(searchTimer);
+  searchController?.abort();
+  requestId += 1;
+  isLoading.value = false;
   searchQuery.value = suggestion.title;
   showSuggestions.value = false;
   
@@ -133,14 +154,20 @@ const handleEnterKey = async () => {
   } else if (searchQuery.value) {
     // 没有建议但有输入时直接搜索
     isLoading.value = true;
+    searchController?.abort();
+    searchController = new AbortController();
+    const id = ++requestId;
+    const signal = searchController.signal;
     try {
-      const results = await searchPOI(searchQuery.value, selectedCity.value);
+      const results = await searchPOI(searchQuery.value, selectedCity.value, { signal });
+      if (id !== requestId) return;
       if (results.length > 0) {
         selectSuggestion(results[0]);
-      }
-    } catch {
+      } else searchError.value = '没有找到匹配地点，请换个关键词';
+    } catch (error) {
+      if (id === requestId && error.name !== 'AbortError') searchError.value = error.message;
     } finally {
-      isLoading.value = false;
+      if (id === requestId) isLoading.value = false;
     }
   }
 };
@@ -156,10 +183,16 @@ defineExpose({
   }
 });
 
-onBeforeUnmount(() => window.clearTimeout(searchTimer));
+onBeforeUnmount(() => {
+  requestId += 1;
+  searchController?.abort();
+  window.clearTimeout(searchTimer);
+  window.clearTimeout(blurTimer);
+});
 </script>
 
 <style scoped>
+.search-error { margin: 6px 0; padding: 8px 12px; border-radius: 6px; color: #ffbdac; background: #102b38; font-size: 11px; }
 .search-container {
   position: absolute;
   top: 110px;

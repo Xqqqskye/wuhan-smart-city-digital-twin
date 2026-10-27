@@ -55,14 +55,14 @@ Vite 服务端代理（密钥隔离 / 参数清洗 / 动作白名单 / 调用上
 - **上下文感知**：模型读取受限的城市、地图中心、缩放、路线、设施状态和用户画像，而不是接触整个浏览器环境。
 - **跨源推理**：可把天气、AQI、路况和限行结果合并成出行建议，并区分实时数据、第三方数据和演示数据。
 - **安全边界**：API Key 仅由 Vite 服务端代理读取；所有动作、参数和外部 MCP 工具均经过白名单与长度限制。
-- **性能策略**：设施 POI 按视野和缩放级别分级加载，聚合图层使用 GeoJSON source；地图移动会复用已覆盖视野，减少请求和重绘。
+- **性能策略**：Mapbox 实例使用浅响应式引用；地球保持静止，全市总览不查询街区设施，放大后分级加载与聚合。移动地图会取消旧视野请求，POI 首批结果立即展示，关键词检索合并同类请求并复用缓存。3D 建筑只在街区尺度启用。
 
 ## 主要功能
 
 ### 地球与三维城市
 
 - 全球地球视角与武汉城市视角切换。
-- 从地球视角飞入武汉，并定位到黄鹤楼附近。
+- 点击地球或“开始探索城市”，自动适配武汉十三个行政区的全景范围；“武汉总览”使用相同视角。
 - 支持标准城市、卫星、街道、户外、暗夜、浅色、导航日间与导航夜间等底图。
 - 可开启或关闭三维建筑、动态光照和城市天际线视角。
 - 提供武汉总览、垂直俯视和城市天际线三种视角预设。
@@ -198,7 +198,7 @@ Copy-Item .env.example .env.local
 
 ```dotenv
 VITE_MAPBOX_TOKEN=your_mapbox_public_token
-VITE_AMAP_KEY=your_amap_web_service_key
+AMAP_WEB_SERVICE_KEY=your_amap_web_service_key
 
 # 以下变量只由本地 Vite 服务端代理读取
 DASHSCOPE_API_KEY=your_dashscope_api_key
@@ -216,6 +216,8 @@ CITY_MCP_SERVER_URL=https://your-mcp-server.example.com/mcp
 CITY_MCP_AUTH_TOKEN=your_server_side_token
 CITY_MCP_ALLOWED_TOOLS=realtime_traffic,transit_arrival,parking_availability,charging_availability,government_service_search,agent_memory_get,agent_memory_save
 ```
+
+高德请求统一通过 `/api/amap/*` 同源代理，Key 由服务端注入。旧配置 `VITE_AMAP_KEY` 仍兼容读取，推荐迁移到 `AMAP_WEB_SERVICE_KEY`。生产部署需要运行相应的后端代理，单独发布 `dist/` 到静态托管不提供 API 服务。
 
 ### 4. 启动开发服务
 
@@ -288,6 +290,7 @@ pnpm preview
 | --- | --- |
 | `pnpm dev` | 启动 Vite 开发服务器 |
 | `pnpm build` | 生成生产构建 |
+| `pnpm test` | 运行坐标转换、全市视角、请求取消、缓存和分页回归测试 |
 | `pnpm preview` | 本地预览生产构建 |
 | `pnpm mock` | 启动 JSON Server 演示接口 |
 | `pnpm update-traffic` | 更新演示交通数据 |

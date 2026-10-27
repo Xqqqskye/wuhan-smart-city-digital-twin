@@ -13,6 +13,7 @@ const weatherError = ref('');
 const airError = ref('');
 const updatedAt = ref('');
 let refreshTimer;
+let refreshId = 0;
 
 const today = computed(() => weather.value?.casts?.[0] || null);
 const aqiLevel = computed(() => air.value?.aqi != null
@@ -36,11 +37,13 @@ function weekDay(date) {
 }
 
 async function refresh() {
+  const id = ++refreshId;
   loading.value = true;
   const [weatherResult, airResult] = await Promise.all([
     getWeatherByCity(props.city),
     getLiveAirQuality()
   ]);
+  if (id !== refreshId) return;
   if (weatherResult.success) { weather.value = weatherResult.data; weatherError.value = ''; }
   else { weather.value = null; weatherError.value = '天气数据暂不可用'; }
   if (airResult.success) { air.value = airResult.data; airError.value = ''; }
@@ -54,7 +57,7 @@ onMounted(() => {
   refresh();
   refreshTimer = window.setInterval(refresh, 10 * 60 * 1000);
 });
-onBeforeUnmount(() => window.clearInterval(refreshTimer));
+onBeforeUnmount(() => { refreshId += 1; window.clearInterval(refreshTimer); });
 </script>
 
 <template>

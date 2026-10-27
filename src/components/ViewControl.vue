@@ -3,7 +3,7 @@ import { ref } from 'vue';
 const open = ref(false);
 const emit = defineEmits(['view-control']);
 const views = [
-  { name: '武汉总览', description: '城市范围', icon: 'globe', center: [114.30,30.58], zoom: 11.2, pitch: 38, bearing: 0 },
+  { name: '武汉总览', description: '全市十三个行政区', icon: 'globe', preset: 'overview' },
   { name: '垂直俯视', description: '正上方鸟瞰', icon: 'top', center: [114.23967,30.59665], zoom: 14.6, pitch: 0, bearing: 0 },
   { name: '城市天际线', description: '沉浸式 3D', icon: 'skyline', center: [114.23967,30.59665], zoom: 15.45, pitch: 60, bearing: -24 },
 ];

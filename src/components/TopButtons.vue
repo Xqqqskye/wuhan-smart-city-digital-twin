@@ -1,12 +1,13 @@
 <script setup>
 import LayerControl from './LayerControl.vue';
+defineProps({ mapStyle: { type: String, default: 'standard' }, enable3D: { type: Boolean, default: true } });
 
 const emit = defineEmits(['change-map-style','toggle-3d']);
 </script>
 
 <template>
   <nav class="top-buttons" aria-label="城市服务">
-    <LayerControl @change-map-style="emit('change-map-style',$event)" @toggle-3d="emit('toggle-3d',$event)" />
+    <LayerControl :selected-style="mapStyle" :enable3-d="enable3D" @change-map-style="emit('change-map-style',$event)" @toggle-3d="emit('toggle-3d',$event)" />
   </nav>
 </template>
 

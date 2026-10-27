@@ -1,6 +1,5 @@
 // 高德地图API工具
-// 使用原有的高德地图API密钥
-export const amapKey = import.meta.env.VITE_AMAP_KEY || '';
+// Web 服务 Key 由 /api/amap 代理读取，前端不携带密钥。
 const AMAP_BASE_URL = '/api/amap';
 
 const PI = Math.PI;
@@ -11,7 +10,32 @@ let poiRequestActive = false;
 let poiRequestSequence = 0;
 let lastPoiRequestAt = 0;
 const poiSearchCache = new Map();
+const pendingPoiSearches = new Map();
 const POI_CACHE_TTL = 45 * 1000;
+
+export async function fetchAmap(url, { signal, timeoutMs = 12000 } = {}) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(cancel, timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    const data = await response.json();
+    if (!response.ok || data.status !== '1') {
+      throw new Error(`${data.info || '高德接口请求失败'}${data.infocode ? `（${data.infocode}）` : ''}`);
+    }
+    return data;
+  } catch (error) {
+    if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
+    if (error.name === 'AbortError') throw new Error('高德接口响应超时，请稍后重试');
+    if (error instanceof TypeError) throw new Error('高德代理连接失败，请确认本地服务正在运行');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', cancel);
+  }
+}
 
 function transformLat(x, y) {
   let result = -100 + 2 * x + 3 * y + .2 * y * y + .1 * x * y + .2 * Math.sqrt(Math.abs(x));
@@ -58,7 +82,6 @@ export function wgs84ToGcj02(lng, lat) {
 }
 
 export async function getAmapRoute(mode, origin, destination, options = {}) {
-  if (!amapKey) throw new Error('高德 Web 服务 Key 未配置');
   const endpoints = {
     driving: 'driving',
     walking: 'walking',
@@ -69,7 +92,6 @@ export async function getAmapRoute(mode, origin, destination, options = {}) {
   if (!endpoint) throw new Error('暂不支持该出行方式');
 
   const parameters = new URLSearchParams({
-    key: amapKey,
     origin: origin.join(','),
     destination: destination.join(','),
     show_fields: mode === 'transit' ? 'cost,polyline' : 'cost,navi,polyline'
@@ -85,9 +107,8 @@ export async function getAmapRoute(mode, origin, destination, options = {}) {
     parameters.set('strategy', '0');
   }
 
-  const response = await fetch(`${AMAP_BASE_URL}/v5/direction/${endpoint}?${parameters}`);
-  const data = await response.json();
-  if (!response.ok || data.status !== '1' || !data.route) {
+  const data = await fetchAmap(`${AMAP_BASE_URL}/v5/direction/${endpoint}?${parameters}`, { signal: options.signal });
+  if (!data.route) {
     throw new Error(data.info || '高德路线规划失败');
   }
   return data.route;
@@ -100,9 +121,8 @@ export async function getAmapRoute(mode, origin, destination, options = {}) {
  */
 export const getWeatherByCity = async (city) => {
   try {
-    const url = `${AMAP_BASE_URL}/v3/weather/weatherInfo?key=${amapKey}&city=${encodeURIComponent(city)}&extensions=all`;
-    const response = await fetch(url);
-    const data = await response.json();
+    const url = `${AMAP_BASE_URL}/v3/weather/weatherInfo?city=${encodeURIComponent(city)}&extensions=all`;
+    const data = await fetchAmap(url);
     
     if (data.status === '1' && data.forecasts && data.forecasts.length > 0) {
       return {
@@ -151,24 +171,11 @@ function runPoiRequestQueue() {
       if (!request.shouldContinue()) throw Object.assign(new Error('地点检索已取消'), { name: 'AbortError' });
       // 免费 Key 的地点检索 QPS 较低；保持串行，但让用户主动搜索优先于后台设施分页。
       const waitTime = Math.max(0, 420 - (Date.now() - lastPoiRequestAt));
-      if (waitTime) await new Promise(resolve => window.setTimeout(resolve, waitTime));
+      if (waitTime) await new Promise(resolve => setTimeout(resolve, waitTime));
       if (!request.shouldContinue()) throw Object.assign(new Error('地点检索已取消'), { name: 'AbortError' });
-      const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), request.timeoutMs);
-      let response;
-      try {
-        response = await fetch(request.url, { signal: controller.signal });
-      } catch (error) {
-        if (error?.name === 'AbortError' && request.shouldContinue()) {
-          throw new Error('高德地点检索超时，请检查网络或 API Key 配置');
-        }
-        throw error;
-      } finally {
-        window.clearTimeout(timeout);
-      }
-      const data = await response.json();
       lastPoiRequestAt = Date.now();
-      if (!response.ok || data.status !== '1') throw new Error(data.info || '高德地点检索失败');
+      const data = await fetchAmap(request.url, { signal: request.signal, timeoutMs: request.timeoutMs });
+      if (!request.shouldContinue()) throw new DOMException('地点检索已取消', 'AbortError');
       request.resolve(data);
     } catch (error) {
       request.reject(error);
@@ -180,25 +187,26 @@ function runPoiRequestQueue() {
 }
 
 function requestAmapPoi(url, options = {}) {
-  if (!amapKey) return Promise.reject(new Error('高德 Web 服务 Key 未配置'));
   const priority = Number(options.priority) || 0;
   const timeoutMs = Math.max(3000, Number(options.timeoutMs) || 8000);
-  const shouldContinue = typeof options.shouldContinue === 'function' ? options.shouldContinue : () => true;
+  const shouldContinue = () => !options.signal?.aborted && (options.shouldContinue?.() ?? true);
   return new Promise((resolve, reject) => {
-    poiRequestQueue.push({ url, priority, timeoutMs, sequence: poiRequestSequence++, shouldContinue, resolve, reject });
+    poiRequestQueue.push({ url, priority, timeoutMs, signal: options.signal, sequence: poiRequestSequence++, shouldContinue, resolve, reject });
     poiRequestQueue.sort((left, right) => right.priority - left.priority || left.sequence - right.sequence);
     runPoiRequestQueue();
   });
 }
 
 // 高德地图关键词搜索 API
-export const searchPOI = async (keyword, city = '全国') => {
-  try {
+export const searchPOI = async (keyword, city = '全国', options = {}) => {
     const rawKeyword = String(keyword || '').trim();
     if (!rawKeyword) return [];
     const cacheKey = `${city}:${rawKeyword}`;
     const cached = poiSearchCache.get(cacheKey);
     if (cached && Date.now() - cached.at < POI_CACHE_TTL) return cached.items;
+    const pendingKey = options.signal ? null : cacheKey;
+    if (pendingKey && pendingPoiSearches.has(pendingKey)) return pendingPoiSearches.get(pendingKey);
+    const search = (async () => {
 
     const cleanedKeyword = rawKeyword.replace(/^(搜索|查找|查询|帮我找)\s*/u, '');
     const nearbyMatch = cleanedKeyword.match(/^(.+?)(?:附近|周边|旁边)(?:的)?(.+)$/u);
@@ -209,11 +217,12 @@ export const searchPOI = async (keyword, city = '全国') => {
     const variants = [...new Set([semanticKeyword, cleanedKeyword, firstTerm])].filter(Boolean).slice(0, 3);
     for (const variant of variants) {
       const parameters = new URLSearchParams({
-        keywords: variant, city, citylimit: 'true', offset: '20', page: '1', key: amapKey, extensions: 'all'
+        keywords: variant, city, citylimit: 'true', offset: '20', page: '1', extensions: 'base'
       });
       const data = await requestAmapPoi(`${AMAP_BASE_URL}/v3/place/text?${parameters}`, {
         priority: 10,
-        timeoutMs: 7000
+        timeoutMs: 12000,
+        signal: options.signal
       });
       const items = (data.pois || []).map(normaliseAmapPoi).filter(Boolean);
       if (items.length) {
@@ -224,10 +233,10 @@ export const searchPOI = async (keyword, city = '全国') => {
     }
     poiSearchCache.set(cacheKey, { at: Date.now(), items: [] });
     return [];
-  } catch (error) {
-    console.error('调用高德地图搜索API失败:', error);
-    return [];
-  }
+    })();
+    if (pendingKey) pendingPoiSearches.set(pendingKey, search);
+    try { return await search; }
+    finally { if (pendingKey) pendingPoiSearches.delete(pendingKey); }
 };
 
 /**
@@ -258,8 +267,7 @@ export async function searchPOIsInBounds(
       city,
       offset: '25',
       page: String(page),
-      key: amapKey,
-      extensions: 'all'
+      extensions: 'base'
     });
     return `${AMAP_BASE_URL}/v3/place/polygon?${parameters}`;
   };
@@ -267,6 +275,7 @@ export async function searchPOIsInBounds(
   const requestOptions = {
     priority: Number(options.priority) || 0,
     timeoutMs: Number(options.timeoutMs) || 10000,
+    signal: options.signal,
     shouldContinue
   };
   const firstPage = await requestAmapPoi(makeUrl(1), requestOptions);
@@ -274,14 +283,16 @@ export async function searchPOIsInBounds(
   const retrievableTotal = Math.min(reportedTotal, maxItems);
   const totalPages = Math.max(1, Math.ceil(retrievableTotal / 25));
   const allPois = [...(firstPage.pois || [])].slice(0, maxItems);
-  onProgress({ loaded: allPois.length, total: retrievableTotal, available: reportedTotal, capped: reportedTotal > maxItems });
+  const reportProgress = () => onProgress({ loaded: allPois.length, total: retrievableTotal, available: reportedTotal, capped: reportedTotal > maxItems, items: allPois.map(normaliseAmapPoi).filter(Boolean) });
+  reportProgress();
 
   // 区域检索在免费 Key 下存在 QPS 限制，顺序请求比并发请求更稳定。
   for (let page = 2; page <= totalPages; page += 1) {
     if (!shouldContinue()) break;
     const data = await requestAmapPoi(makeUrl(page), requestOptions);
+    if (!data.pois?.length) break;
     allPois.push(...(data.pois || []).slice(0, maxItems - allPois.length));
-    onProgress({ loaded: allPois.length, total: retrievableTotal, available: reportedTotal, capped: reportedTotal > maxItems });
+    reportProgress();
   }
 
   const uniquePois = new Map();
@@ -299,9 +310,8 @@ export async function searchPOIsInBounds(
 // 高德地图地理编码API (地址转坐标)
 export const geocode = async (address) => {
   try {
-    const url = `${AMAP_BASE_URL}/v3/geocode/geo?address=${encodeURIComponent(address)}&key=${amapKey}`;
-    const response = await fetch(url);
-    const data = await response.json();
+    const url = `${AMAP_BASE_URL}/v3/geocode/geo?address=${encodeURIComponent(address)}`;
+    const data = await fetchAmap(url);
     
     if (data.status === '1' && data.geocodes.length > 0) {
       const location = data.geocodes[0].location.split(',');
@@ -326,9 +336,8 @@ export const geocode = async (address) => {
 // 高德地图逆地理编码API (坐标转地址)
 export const reverseGeocode = async (lng, lat) => {
   try {
-    const url = `${AMAP_BASE_URL}/v3/geocode/regeo?location=${lng},${lat}&key=${amapKey}&extensions=all`;
-    const response = await fetch(url);
-    const data = await response.json();
+    const url = `${AMAP_BASE_URL}/v3/geocode/regeo?location=${lng},${lat}&extensions=all`;
+    const data = await fetchAmap(url);
     
     if (data.status === '1') {
       return {
@@ -351,10 +360,8 @@ export const getDrivingRoute = async (origin, destination) => {
   try {
     const originStr = `${origin[0]},${origin[1]}`;
     const destinationStr = `${destination[0]},${destination[1]}`;
-    const url = `${AMAP_BASE_URL}/v3/direction/driving?origin=${originStr}&destination=${destinationStr}&key=${amapKey}&extensions=all`;
-    
-    const response = await fetch(url);
-    const data = await response.json();
+    const url = `${AMAP_BASE_URL}/v3/direction/driving?origin=${originStr}&destination=${destinationStr}&extensions=all`;
+    const data = await fetchAmap(url);
     
     if (data.status === '1') {
       return data.route;
@@ -375,9 +382,8 @@ export const getDrivingRoute = async (origin, destination) => {
 export const getCurrentLocationWeather = async () => {
   try {
     // 先使用高德IP定位获取当前城市
-    const ipUrl = `${AMAP_BASE_URL}/v3/ip?key=${amapKey}`;
-    const ipResponse = await fetch(ipUrl);
-    const ipData = await ipResponse.json();
+    const ipUrl = `${AMAP_BASE_URL}/v3/ip`;
+    const ipData = await fetchAmap(ipUrl);
     
     if (ipData.status === '1' && ipData.city) {
       // 获取到城市后查询天气

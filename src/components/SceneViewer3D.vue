@@ -11,7 +11,7 @@
       <div v-show="toolTab === 'route'">
         <TrafficCondition />
         <MobilityPoiLayer ref="mobilityPoiRef" :map="map" :active="isInCityView" />
-        <RouteNavigator ref="routeNavigatorRef" :map="map" />
+        <RouteNavigator ref="routeNavigatorRef" :map="map" :active="toolTab === 'route'" />
       </div>
       <MapDrawingTools v-if="drawingToolsMounted" v-show="toolTab === 'draw'" :map="map" :active="toolTab === 'draw'" />
     </div>
@@ -31,7 +31,7 @@
 
 <script setup>
 import SearchBox from './SearchBox.vue';
-import { defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import mapboxgl from 'mapbox-gl';
 import { mapboxToken } from '../utils/token';
 import 'mapbox-gl/dist/mapbox-gl.css';
@@ -40,6 +40,7 @@ import Marker from './Marker.vue'; // 路径根据实际情况调整
 import TrafficCondition from '@/components/TrafficCondition.vue'; // 路径根据实际情况调整
 import MobilityPoiLayer from '@/components/MobilityPoiLayer.vue';
 import { searchPOI } from '@/utils/amapAPI';
+import { overviewOptions, WUHAN_BOUNDS } from '@/utils/mapView';
 
 
 const props = defineProps({
@@ -55,11 +56,12 @@ const props = defineProps({
 
 const emit = defineEmits(['city-changed', 'three-d-ready']);
 
-const map = ref(null);
+// WebGL 实例内部有大量可变对象，不应被 Vue 递归代理。
+const map = shallowRef(null);
 const selectedCity = ref(''); // 当前选择的城市
 const currentStyle = ref(props.mapStyle); // 当前地图样式
 const isInCityView = ref(false); // 是否在城市视图中
-const markers = ref([]); // 所有标记的数组
+const markers = [];
 const markerRef = ref(null); // 新增
 const routeNavigatorRef = ref(null);
 const mobilityPoiRef = ref(null);
@@ -67,6 +69,8 @@ const threeDReady = ref(false);
 const toolTab = ref('route');
 const drawingToolsMounted = ref(false);
 let styleRequestId = 0;
+let globeEndHandler = null;
+let last3DEnabled = null;
 const MapDrawingTools = defineAsyncComponent(() => import('@/components/MapDrawingTools.vue'));
 
 const openDrawingTools = () => {
@@ -85,9 +89,14 @@ watch(
   (newStyle) => {
     if (map.value) {
       const requestId = ++styleRequestId;
+      threeDRetryTimers.splice(0).forEach(timer => window.clearTimeout(timer));
+      last3DEnabled = null;
       currentStyle.value = newStyle;
       threeDReady.value = false;
-      map.value.setStyle(resolveStyleUrl(newStyle));
+      map.value.setStyle(resolveStyleUrl(newStyle), {
+        config: ['standard', 'standard-satellite'].includes(newStyle)
+          ? { basemap: { show3dObjects: false, lightPreset: 'day' } } : undefined
+      });
 
       // 部分 Mapbox 样式使用差量重建，不一定及时触发 style.load。
       // 轮询样式就绪状态，确保每次切换底图后都重新挂载 3D 图层。
@@ -111,7 +120,7 @@ watch(
   () => props.enable3D,
   (enabled) => {
     if (!map.value) return;
-    map.value.easeTo({ pitch: enabled && isInCityView.value ? 60 : 0, duration: 700 });
+    if (!enabled) map.value.easeTo({ pitch: 0, duration: 400 });
     configure3D();
   }
 );
@@ -122,93 +131,41 @@ const resolveStyleUrl = (styleId) => styleId.startsWith('mapbox://')
 
 const isStandardStyle = () => ['standard', 'standard-satellite'].includes(currentStyle.value);
 
-const twinBuildingSeeds = [
-  [-0.0018, -0.0011, 0.00034, 0.00024, 92], [-0.00115, -0.00125, 0.00028, 0.0004, 145],
-  [-0.00055, -0.00115, 0.00042, 0.00028, 76], [0.00025, -0.0012, 0.0003, 0.00032, 188],
-  [0.0009, -0.0010, 0.00038, 0.00025, 118], [0.00155, -0.00085, 0.0003, 0.00038, 224],
-  [-0.00165, -0.00015, 0.00028, 0.0003, 168], [-0.00095, -0.0002, 0.00036, 0.00024, 110],
-  [-0.00025, -0.00005, 0.00034, 0.00034, 438], [0.00055, -0.00015, 0.00042, 0.00026, 132],
-  [0.0013, -0.00005, 0.00028, 0.00042, 196], [-0.0015, 0.00075, 0.0004, 0.00026, 84],
-  [-0.0007, 0.0007, 0.00028, 0.00038, 152], [0.0001, 0.00072, 0.00036, 0.0003, 276],
-  [0.00085, 0.00075, 0.0003, 0.00032, 126], [0.00155, 0.0007, 0.00042, 0.00025, 98]
-];
-
-const twinBuildingsGeoJSON = {
-  type: 'FeatureCollection',
-  features: twinBuildingSeeds.map(([dx, dy, width, depth, height], index) => {
-    const lng = 114.23967 + dx;
-    const lat = 30.59665 + dy;
-    return {
-      type: 'Feature',
-      properties: { height, base: 0, modelId: `WH-CBD-${String(index + 1).padStart(2, '0')}` },
-      geometry: {
-        type: 'Polygon',
-        coordinates: [[
-          [lng - width / 2, lat - depth / 2], [lng + width / 2, lat - depth / 2],
-          [lng + width / 2, lat + depth / 2], [lng - width / 2, lat + depth / 2],
-          [lng - width / 2, lat - depth / 2]
-        ]]
-      }
-    };
-  })
-};
-
-const ensureTwinBuildings = () => {
-  if (!map.value?.isStyleLoaded?.()) return false;
-  if (!map.value.getSource('wuhan-twin-buildings')) {
-    map.value.addSource('wuhan-twin-buildings', { type: 'geojson', data: twinBuildingsGeoJSON });
-  }
-  if (!map.value.getLayer('wuhan-twin-buildings-3d')) {
-    map.value.addLayer({
-      id: 'wuhan-twin-buildings-3d',
-      type: 'fill-extrusion',
-      source: 'wuhan-twin-buildings',
-      ...(isStandardStyle() ? { slot: 'top' } : {}),
-      minzoom: 13,
-      layout: { visibility: props.enable3D ? 'visible' : 'none' },
-      paint: {
-        'fill-extrusion-color': ['interpolate', ['linear'], ['get', 'height'], 60, '#1d8fa7', 180, '#42d6ed', 440, '#d7fbff'],
-        'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 13, 0, 14.2, ['get', 'height']],
-        'fill-extrusion-base': ['get', 'base'],
-        'fill-extrusion-opacity': 0.9,
-        'fill-extrusion-vertical-gradient': true
-      }
-    });
-  } else {
-    map.value.setLayoutProperty('wuhan-twin-buildings-3d', 'visibility', props.enable3D ? 'visible' : 'none');
-  }
-  return true;
-};
-
 const configure3D = () => {
-  if (!map.value) return;
+  if (!map.value?.isStyleLoaded?.()) return;
+  // 全市总览不加载街区级建筑；放大后按用户的 3D 开关恢复。
+  const enabled = props.enable3D && isInCityView.value && map.value.getZoom() >= 13;
 
   try {
     if (isStandardStyle()) {
-      map.value.setConfigProperty('basemap', 'show3dObjects', props.enable3D);
-      map.value.setConfigProperty('basemap', 'lightPreset', currentStyle.value === 'standard-satellite' ? 'dusk' : 'day');
-      const twinReady = ensureTwinBuildings();
-      threeDReady.value = twinReady;
-      emit('three-d-ready', twinReady);
+      if (last3DEnabled !== enabled) {
+        map.value.setConfigProperty('basemap', 'show3dObjects', enabled);
+        map.value.setConfigProperty('basemap', 'lightPreset', 'day');
+        last3DEnabled = enabled;
+      }
+      threeDReady.value = enabled;
+      emit('three-d-ready', enabled);
       return;
     }
 
     if (!map.value.isStyleLoaded?.()) return;
 
     if (map.value.getLayer('3d-buildings')) {
-      map.value.setLayoutProperty('3d-buildings', 'visibility', props.enable3D ? 'visible' : 'none');
-      ensureTwinBuildings();
-      threeDReady.value = true;
-      emit('three-d-ready', true);
+      if (last3DEnabled !== enabled) {
+        map.value.setLayoutProperty('3d-buildings', 'visibility', enabled ? 'visible' : 'none');
+        last3DEnabled = enabled;
+      }
+      threeDReady.value = enabled;
+      emit('three-d-ready', enabled);
       return;
     }
 
     if (!map.value.getSource('composite')) {
-      const twinReady = ensureTwinBuildings();
-      threeDReady.value = twinReady;
-      emit('three-d-ready', twinReady);
+      threeDReady.value = false;
+      emit('three-d-ready', false);
       return;
     }
+    if (!enabled) return;
 
     const labelLayerId = map.value.getStyle().layers?.find(
       layer => layer.type === 'symbol' && layer.layout?.['text-field']
@@ -227,10 +184,10 @@ const configure3D = () => {
         ],
         'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 14, 0, 14.35, ['get', 'height']],
         'fill-extrusion-base': ['interpolate', ['linear'], ['zoom'], 14, 0, 14.35, ['get', 'min_height']],
-        'fill-extrusion-opacity': props.enable3D ? 0.82 : 0
+        'fill-extrusion-opacity': 0.82
       }
     }, labelLayerId);
-    ensureTwinBuildings();
+    last3DEnabled = enabled;
     threeDReady.value = true;
     emit('three-d-ready', true);
   } catch (error) {
@@ -248,81 +205,27 @@ const changeMapStyle = () => {
   }
 };
 
-//自转动画
-let isRotating = false;//添加一个标志来跟踪是否正在自转
-let currentCenter = { lng: 100.3, lat: 30.5 }; // 指定起始点
-let rotationHandler = null;
-let rotationTimer = null;
-let rotationEndHandler = null;
 const threeDRetryTimers = [];
 
-// 启动地球自转
-const startRotation = () => {
-  // 如果已经在自转或地图未初始化，则不重复启动
-  if (isRotating || !map.value || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
-
-  isRotating = true;
-
-  // 设置初始视角
-  map.value.setCenter(currentCenter);
-
-  // 定义自转函数
-  rotationHandler = function animation() {
-    if (!isRotating || !map.value) return;
-
-    // 基于当前中心向东平移
-    currentCenter.lng += 2.5;
-    if (currentCenter.lng > 180) currentCenter.lng -= 360;
-
-    map.value.easeTo({
-      center: currentCenter,
-      duration: 1200,
-      easing: (t) => t
-    });
-  };
-
-  // 留出短暂空闲时间，避免地球视图持续满负载渲染。
-  rotationTimer = window.setTimeout(rotationHandler, 1200);
-
-  // 监听每次动画结束后继续旋转
-  rotationEndHandler = () => {
-    if (!isRotating) return;
-    window.clearTimeout(rotationTimer);
-    rotationTimer = window.setTimeout(rotationHandler, 1600);
-  };
-  map.value.on('moveend', rotationEndHandler);
-};
-
-// 停止地球自转
-const stopRotation = () => {
-  isRotating = false;
-  window.clearTimeout(rotationTimer);
-  rotationTimer = null;
-  if (map.value && rotationEndHandler) {
-    map.value.off('moveend', rotationEndHandler);
-    map.value.stop();
-  }
-  rotationHandler = null;
-  rotationEndHandler = null;
+// 取消尚未结束的视图切换，避免旧 moveend 回调把城市模式改回地球。
+const stopCameraTransition = () => {
+  if (globeEndHandler) map.value?.off('moveend', globeEndHandler);
+  globeEndHandler = null;
+  map.value?.stop();
 };
 
 const handleVisibilityChange = () => {
-  if (document.hidden) {
-    stopRotation();
-    map.value?.stop();
-  } else if (!isInCityView.value) {
-    startRotation();
-  }
+  if (document.hidden) map.value?.stop();
 };
 
 // 飞入武汉函数
 const flyToWuhan = () => {
+  if (!map.value) return;
   selectedCity.value = '武汉市';
   isInCityView.value = true; // 进入城市视图
   
   // 停止自转
-  stopRotation();
-  map.value?.stop();
+  stopCameraTransition();
   
   // 确保map已初始化
   if (!map.value) return;
@@ -333,14 +236,8 @@ const flyToWuhan = () => {
   emit('city-changed', selectedCity.value);
 
   // 飞行到武汉
-  map.value.flyTo({
-    center: [114.29703, 30.547081],
-    zoom: 14.8,
-    pitch: props.enable3D ? 52 : 0,
-    bearing: -18,
-    duration: 1200,
-    essential: true
-  });
+  const container = map.value.getContainer();
+  map.value.fitBounds(WUHAN_BOUNDS, overviewOptions(container.clientWidth, container.clientHeight));
   
 };
 
@@ -349,7 +246,7 @@ const flyToCity = () => {
   if (!cityCoordinates[selectedCity.value]) return;
   
   // 停止自转
-  stopRotation();
+  stopCameraTransition();
   
   // 确保map已初始化
   if (!map.value) return;
@@ -359,16 +256,8 @@ const flyToCity = () => {
   // 更新状态为城市视图
   isInCityView.value = true;
   
-  const coords = cityCoordinates[selectedCity.value];
-  
-  map.value.flyTo({
-    center: [coords.lng, coords.lat],
-    zoom: 14.6,
-    pitch: props.enable3D ? 52 : 0,
-    bearing: -24,
-    duration: 1200,
-    essential: true
-  });
+  const container = map.value.getContainer();
+  map.value.fitBounds(WUHAN_BOUNDS, overviewOptions(container.clientWidth, container.clientHeight));
   
   // 通知父组件城市已更改
   emit('city-changed', selectedCity.value);
@@ -377,7 +266,7 @@ const flyToCity = () => {
 // 返回地球视角
 const backToGlobe = () => {
   // 停止之前的移动
-  stopRotation();
+  stopCameraTransition();
   
   // 确保map已初始化
   if (!map.value) return;
@@ -385,15 +274,17 @@ const backToGlobe = () => {
   map.value.setProjection?.('globe');
   
   // 飞回地球视角
-  map.value.once('moveend', () => {
+  globeEndHandler = () => {
     if (!map.value) return;
     isInCityView.value = false;
     selectedCity.value = '';
     emit('city-changed', '');
-    if (!document.hidden) startRotation();
-  });
+    globeEndHandler = null;
+    configure3D();
+  };
+  map.value.once('moveend', globeEndHandler);
   map.value.flyTo({
-    center: [0, 0],
+    center: [110, 30],
     zoom: 2,
     pitch: 0,
     bearing: 0,
@@ -404,6 +295,8 @@ const backToGlobe = () => {
 
 const flyTo = (viewConfig) => {
   if (!map.value) return;
+  if (viewConfig.preset === 'overview') return flyToWuhan();
+  stopCameraTransition();
   map.value.flyTo({
     center: viewConfig.center,
     zoom: viewConfig.zoom ?? 11,
@@ -414,7 +307,7 @@ const flyTo = (viewConfig) => {
 };
 
 const agentViewPresets = {
-  overview: { center: [114.29703, 30.547081], zoom: 11.6, pitch: 48, bearing: -18 },
+  overview: { preset: 'overview' },
   top: { center: [114.29703, 30.547081], zoom: 13.1, pitch: 0, bearing: 0 },
   skyline: { center: [114.23967, 30.59665], zoom: 15.3, pitch: 72, bearing: -28 }
 };
@@ -423,7 +316,7 @@ const ensureCityMode = () => {
   if (isInCityView.value) return;
   selectedCity.value = '武汉市';
   isInCityView.value = true;
-  stopRotation();
+  stopCameraTransition();
   map.value?.stop();
   map.value?.setProjection?.('mercator');
   emit('city-changed', selectedCity.value);
@@ -500,6 +393,7 @@ async function executeAgentAction(action) {
       }
       return routeNavigatorRef.value?.planRoute?.(args) || Promise.reject(new Error('导航工具尚未就绪'));
     case 'open_tool':
+      ensureCityMode();
       if (args.tool === 'draw') openDrawingTools();
       else toolTab.value = 'route';
       return { message: `已打开${args.tool === 'draw' ? '智能绘图' : '路径导航'}工具` };
@@ -534,7 +428,10 @@ const handleSearch = (location) => {
     const [lng, lat] = Array.isArray(location.location) 
       ? location.location 
       : location.location.split(',').map(Number);
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
     
+    ensureCityMode();
+    markers.splice(0).forEach(marker => marker.remove());
     // 飞行到目标位置
     map.value.flyTo({
       center: [lng, lat],
@@ -548,25 +445,20 @@ const handleSearch = (location) => {
     if (markerRef.value) {
       markerRef.value.clearAllMarkers();
       
-      // 创建标记元素
-      const el = document.createElement('div');
-      el.className = 'marker';
-      el.style.backgroundImage = 'url(/assets/marker.svg)';
-      el.style.width = '32px';
-      el.style.height = '32px';
-      el.style.backgroundSize = 'cover';
-      
-      // 添加标记和弹出框
-      const marker = new mapboxgl.Marker(el)
+      const content = document.createElement('div');
+      const title = document.createElement('h3');
+      title.textContent = location.title || '地点';
+      const address = document.createElement('p');
+      address.textContent = location.address || '暂无地址';
+      content.append(title, address);
+      // 查询结果作为纯文本展示，避免外部 POI 内容被当作 HTML 执行。
+      const marker = new mapboxgl.Marker({ color: '#16a8c3', className: 'search-place-marker' })
         .setLngLat([lng, lat])
         .setPopup(new mapboxgl.Popup({ offset: 25 })
-          .setHTML(`
-            <h3>${location.title}</h3>
-            <p>${location.address || '暂无地址'}</p>
-          `))
+          .setDOMContent(content))
         .addTo(map.value);
       
-      markers.value.push(marker);
+      markers.push(marker);
     }
   }
 };
@@ -577,13 +469,15 @@ onMounted(() => {
     map.value = new mapboxgl.Map({
       container: 'map',
       style: resolveStyleUrl(props.mapStyle),
-      center: [0, 0],
+      config: isStandardStyle() ? { basemap: { show3dObjects: false, lightPreset: 'day' } } : undefined,
+      center: [110, 30],
       zoom: 2,
       pitch: 0,
       bearing: 0,
       projection: 'globe',
       renderWorldCopies: false,
       maxTileCacheSize: 256,
+      performanceMetricsCollection: false,
       collectResourceTiming: false,
       attributionControl: false,
       antialias: false,
@@ -598,6 +492,7 @@ onMounted(() => {
     }));
 
     map.value.on('style.load', () => {
+      last3DEnabled = null;
       if (!isStandardStyle()) {
         map.value.setFog({
           color: '#9acaf7',
@@ -609,14 +504,11 @@ onMounted(() => {
       }
       window.mapInstance = map.value;
       configure3D();
-      map.value.once('idle', configure3D);
     });
 
-    map.value.on('load', () => {
-      if (!isInCityView.value && !document.hidden) {
-        startRotation();
-      }
-    });
+    map.value.on('moveend', configure3D);
+    map.value.on('idle', configure3D);
+    map.value.on('click', () => { if (!isInCityView.value) flyToWuhan(); });
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
@@ -632,18 +524,19 @@ onMounted(() => {
 // 组件卸载时清理
 onUnmounted(() => {
   // 确保停止自转
-  if (isRotating) {
-    stopRotation();
-  }
+  stopCameraTransition();
   
   // 清理所有标记
   markerRef.value?.clearAllMarkers();
+  markers.splice(0).forEach(marker => marker.remove());
   threeDRetryTimers.forEach(timer => window.clearTimeout(timer));
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   
   // 移除地图
   if (map.value) {
+    if (window.mapInstance === map.value) delete window.mapInstance;
     map.value.remove();
+    map.value = null;
   }
 });
 

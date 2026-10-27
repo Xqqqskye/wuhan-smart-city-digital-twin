@@ -4,18 +4,17 @@
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { onBeforeUnmount } from 'vue';
 import mapboxgl from 'mapbox-gl';
 
 const props = defineProps({
   map: Object // 父组件传入的 map 实例
 });
 
-const markers = ref([]);
+let markers = [];
 
 // 添加标记函数
 const enableAddMarkerMode = () => {
-  console.log('props.map:', props.map); // 调试
   if (!props.map) return;
   props.map.getCanvas().style.cursor = 'crosshair';
   props.map.once('click', (e) => {
@@ -32,10 +31,10 @@ const enableAddMarkerMode = () => {
       .setPopup(new mapboxgl.Popup({ offset: 25 }).setDOMContent(popupContent))
       .addTo(props.map);
     marker.togglePopup();
-    markers.value.push(marker);
+    markers.push(marker);
     popupContent.querySelector('button').addEventListener('click', () => {
       marker.remove();
-      markers.value = markers.value.filter(m => m !== marker);
+      markers = markers.filter(m => m !== marker);
     });
     props.map.getCanvas().style.cursor = '';
   });
@@ -43,9 +42,10 @@ const enableAddMarkerMode = () => {
 
 // 清除所有标记
 const clearAllMarkers = () => {
-  markers.value.forEach(marker => marker.remove());
-  markers.value = [];
+  markers.forEach(marker => marker.remove());
+  markers = [];
 };
+onBeforeUnmount(clearAllMarkers);
 
 // 暴露方法给父组件
 defineExpose({

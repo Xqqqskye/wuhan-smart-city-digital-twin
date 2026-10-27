@@ -89,6 +89,8 @@ function goHome() {
 
     <BannerBar :view-label="viewLabel" @home="goHome" />
     <TopButtons
+      :map-style="currentMapStyle"
+      :enable3-d="enable3D"
       @change-map-style="handleChangeMapStyle"
       @toggle-3d="handleToggle3D"
     />
@@ -100,7 +102,7 @@ function goHome() {
       </button>
     </div>
 
-    <aside v-show="!cityMode && panelsVisible" class="right-panels">
+    <aside v-if="!cityMode && panelsVisible" class="right-panels">
       <EnvironmentPanel :city="currentCity" class="data-panel" />
       <TrafficRestriction class="data-panel" />
     </aside>
