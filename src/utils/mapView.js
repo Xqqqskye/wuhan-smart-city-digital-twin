@@ -7,8 +7,8 @@ export function overviewOptions(width = 1280, height = 800) {
     padding: {
       top: Math.min(90, height * 0.12),
       bottom: Math.min(55, height * 0.08),
-      left: wide ? 310 : 24,
-      right: wide ? 360 : 24
+      left: wide ? 340 : 24,
+      right: wide ? 390 : 24
     },
     pitch: 0,
     bearing: 0,

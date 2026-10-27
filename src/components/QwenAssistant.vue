@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import AppIcon from './AppIcon.vue';
 import { createCityEventMonitor } from '../utils/cityEventMonitor';
 import {
   applyProfileMemory, clearAgentConversation, loadAgentMemory, memoryContext,
@@ -14,7 +15,7 @@ const props = defineProps({
   actionExecutor: { type: Function, default: null },
   queryExecutor: { type: Function, default: null }
 });
-const collapsed = ref(false);
+const collapsed = ref(globalThis.matchMedia?.('(max-width: 900px)').matches ?? false);
 const configured = ref(false);
 const searchConfigured = ref(false);
 const statusChecked = ref(false);
@@ -44,10 +45,17 @@ function dedupeProactiveMessages(items = []) {
 const restoredMessages = dedupeProactiveMessages(memory.value.messages);
 const messages = ref(restoredMessages.length ? restoredMessages : [welcomeMessage]);
 const visibleMessages = computed(() => messages.value.slice(-32));
+const hasConversation = computed(() => messages.value.some(message => message.role === 'user' || message.proactive || message.error));
 if (restoredMessages.length !== memory.value.messages.length) {
   memory.value = saveAgentMemory({ ...memory.value, messages: restoredMessages });
 }
 const suggestions = ['从黄鹤楼去武汉大学附近充电桩', '武汉现在有什么热点', '从黄鹤楼公交到武汉大学', '今天限行吗'];
+const starterCards = [
+  { icon: 'bolt', title: '找桩，并带我过去', description: '搜索附近充电站 · 自动规划路线', prompt: suggestions[0] },
+  { icon: 'bus', title: '安排一段城市出行', description: '公交地铁换乘 · 多方式路线', prompt: suggestions[2] },
+  { icon: 'globe', title: '看看城市正在发生什么', description: '联网检索 · 查看公开信息来源', prompt: suggestions[1] },
+  { icon: 'route', title: '今天出门怎么走', description: '查询限行 · 辅助出行决策', prompt: suggestions[3] }
+];
 const profileOpen = ref(false);
 const newPlaceName = ref('');
 const newPlaceAddress = ref('');
@@ -188,7 +196,8 @@ function buildAgentContext() {
 }
 
 function scrollToBottom() {
-  messageList.value?.scrollTo({ top: messageList.value.scrollHeight, behavior: 'smooth' });
+  const list = messageList.value;
+  if (list) list.scrollTo({ top: hasConversation.value ? list.scrollHeight : 0, behavior: 'auto' });
 }
 
 function collectSources(results = []) {
@@ -352,6 +361,7 @@ function removeFrequentPlace(name) {
 function clearHistory() {
   memory.value = clearAgentConversation(memory.value);
   messages.value = [welcomeMessage];
+  nextTick(scrollToBottom);
 }
 
 async function handleSyncToggle() {
@@ -411,17 +421,17 @@ onBeforeUnmount(() => {
 <template>
   <section class="agent-panel" :class="{ collapsed }" aria-label="武汉城市智能体">
     <header @click="collapsed = !collapsed">
-      <div class="agent-logo">Q</div>
+      <div class="agent-logo"><AppIcon name="spark" :size="21" /></div>
       <div class="header-title">
         <small>AI CITY AGENT</small>
-        <strong>城市智能体</strong>
+        <strong>城市智能体 <em>Qwen</em></strong>
       </div>
       <span class="monitor-state" :class="{ online: lastCheckAt }">
         <i></i>{{ lastCheckAt ? `巡检 ${formatCheckTime(lastCheckAt)}` : '待首次巡检' }}
         <b v-if="unread">{{ unread }}</b>
       </span>
-      <button v-if="!collapsed" class="profile-toggle" :class="{ active: profileOpen }" aria-label="用户画像与记忆" title="用户画像与记忆" @click.stop="profileOpen = !profileOpen">⚙</button>
-      <button :aria-label="collapsed ? '展开智能体面板' : '收起智能体面板'" @click.stop="collapsed = !collapsed">{{ collapsed ? '+' : '−' }}</button>
+      <button v-if="!collapsed" class="profile-toggle" :class="{ active: profileOpen }" aria-label="用户画像与记忆" title="用户画像与记忆" @click.stop="profileOpen = !profileOpen"><AppIcon name="settings" :size="17" /></button>
+      <button :aria-label="collapsed ? '展开智能体面板' : '收起智能体面板'" @click.stop="collapsed = !collapsed"><AppIcon :name="collapsed ? 'plus' : 'minus'" :size="17" /></button>
     </header>
 
     <div v-if="!collapsed" class="content">
@@ -446,8 +456,16 @@ onBeforeUnmount(() => {
         <div class="profile-actions"><span>对话时画像会作为上下文发送给 Qwen</span><button @click="clearHistory">清空对话</button></div>
       </section>
 
-      <div ref="messageList" class="messages">
-        <div v-for="(message,index) in visibleMessages" :key="`${messages.length - visibleMessages.length + index}-${message.ts || ''}`" class="message" :class="[message.role,{ error:message.error, proactive:message.proactive }]">
+      <div ref="messageList" class="messages" role="log" aria-label="智能体对话">
+        <div v-if="!hasConversation" class="agent-welcome">
+          <span class="welcome-symbol"><AppIcon name="spark" :size="32" /></span>
+          <small>YOUR CITY COPILOT</small>
+          <h2>一句话，<br>连接这座城。</h2>
+          <p>从寻找目的地，到规划下一程。<br>把你的城市任务交给我。</p>
+          <div class="starter-cards"><button v-for="card in starterCards" :key="card.title" :disabled="sending" @click="send(card.prompt)"><span class="starter-icon"><AppIcon :name="card.icon" :size="18" /></span><span><b>{{ card.title }}</b><small>{{ card.description }}</small></span><AppIcon name="arrow" :size="14" /></button></div>
+          <div class="agent-capabilities"><span>多步任务</span><i>·</i><span>地点记忆</span><i>·</i><span>地图联动</span></div>
+        </div>
+        <div v-for="(message,index) in (hasConversation ? visibleMessages : [])" :key="`${messages.length - visibleMessages.length + index}-${message.ts || ''}`" class="message" :class="[message.role,{ error:message.error, proactive:message.proactive }]">
           <span class="avatar">{{ message.proactive ? '⚡' : (message.role === 'assistant' ? 'Q' : '你') }}</span>
           <div class="message-body">
             <em v-if="message.proactive" class="proactive-tag" :class="message.level">{{ eventLevelName[message.level] || '情报' }} · 主动推送</em>
@@ -472,14 +490,14 @@ onBeforeUnmount(() => {
         <div v-if="statusChecked && !configured" class="setup-note">AI 对话接口待配置：请在 <b>.env.local</b> 中补充 <b>DASHSCOPE_API_KEY</b>。主动巡检不依赖该密钥，仍会推送城市情报。</div>
       </div>
 
-      <div class="suggestions"><button v-for="item in suggestions" :key="item" @click="send(item)">{{ item }}</button></div>
+      <div v-if="hasConversation" class="suggestions"><button v-for="item in suggestions" :key="item" :disabled="sending" @click="send(item)">{{ item }}</button></div>
       <div class="composer">
-        <textarea v-model="input" rows="1" placeholder="问我任何城市问题，或直接下指令" @keydown.enter.exact.prevent="send()"></textarea>
+        <textarea v-model="input" rows="2" aria-label="城市智能体指令" placeholder="想去哪里？有什么城市任务？" @keydown.enter.exact.prevent="send()"></textarea>
         <button :disabled="!input.trim() || sending" aria-label="发送消息" @click="send()">↑</button>
       </div>
       <footer>
         <button class="refresh" title="立即巡检一次" aria-label="立即巡检" @click.stop="manualPoll">⟳ 立即巡检</button>
-        <span>联网搜索 {{ searchConfigured ? '已开启' : '未开启' }} · MCP {{ connectorStatus.mcpConfigured ? '已连接' : '待配置' }}</span>
+        <span>{{ model }} · {{ searchConfigured ? '联网搜索已开启' : '联网搜索未开启' }}</span>
       </footer>
     </div>
   </section>

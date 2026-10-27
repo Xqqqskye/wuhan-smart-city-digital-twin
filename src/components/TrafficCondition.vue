@@ -15,7 +15,9 @@
   
   <script setup>
   import { ref, onMounted, onBeforeUnmount } from 'vue';
-  import districtData from '../../mock/Wuhan_districts.json';
+  let districtData = null;
+  let districtRequest = null;
+  let loadingDistricts = false;
   
   // 图层显示状态
   const showDropdown     = ref(false);
@@ -45,8 +47,17 @@
   });
   
   // 行政区拥堵
-  const toggleDistricts = () => {
-    if (!map) return;
+  const toggleDistricts = async () => {
+    if (!map || loadingDistricts) return;
+    if (!districtData) {
+      loadingDistricts = true;
+      try {
+        districtRequest ||= import('../../mock/Wuhan_districts.json');
+        districtData = (await districtRequest).default;
+      } catch { districtRequest = null; return; }
+      finally { loadingDistricts = false; }
+    }
+    if (!map?.isStyleLoaded()) return;
     districtsVisible.value = !districtsVisible.value;
     
     if (districtsVisible.value && !map.getLayer(DISTRICT_LAYER_ID)) {
@@ -159,6 +170,7 @@
   onBeforeUnmount(() => {
     if (retryTimer) clearTimeout(retryTimer);
     if (map) map.off('style.load', handleStyleReload);
+    map = null;
   });
   </script>
   

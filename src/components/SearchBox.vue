@@ -1,7 +1,7 @@
 <template>
   <div class="search-container" v-if="isInCityView && selectedCity">
     <div class="search-box">
-      <i class="search-icon">🔍</i>
+      <AppIcon class="search-icon" name="search" :size="18" />
       <input 
         type="text" 
         v-model="searchQuery" 
@@ -21,7 +21,7 @@
         class="suggestion-item"
         @mousedown="selectSuggestion(suggestion)"
       >
-        <i class="suggestion-icon">📍</i>
+        <AppIcon class="suggestion-icon" name="pin" :size="17" />
         <div class="suggestion-content">
           <div class="suggestion-title">{{ suggestion.title }}</div>
           <div class="suggestion-address">{{ suggestion.address }}</div>
@@ -37,6 +37,7 @@
 
 <script setup>
 import { onBeforeUnmount, ref, watch } from 'vue';
+import AppIcon from './AppIcon.vue';
 import { searchPOI } from '../utils/amapAPI';
 
 // 定义组件可触发的事件

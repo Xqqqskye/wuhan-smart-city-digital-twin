@@ -3,10 +3,11 @@
     <div id="map" class="map-container"></div>
     <SearchBox :isInCityView="isInCityView" :currentCity="selectedCity" @search-location="handleSearch"/>
     <div class="controls" v-if="isInCityView">
-      <div class="controls-title"><span>TOOLBOX</span><strong>地图工具</strong></div>
+      <div class="controls-title"><div><small>EXPLORE & PLAN</small><strong>城市出行工作台</strong></div><button class="tools-collapse" :aria-label="toolsCollapsed ? '展开地图工具' : '收起地图工具'" :aria-expanded="!toolsCollapsed" @click="toolsCollapsed = !toolsCollapsed"><AppIcon :name="toolsCollapsed ? 'plus' : 'minus'" :size="18" /></button></div>
+      <div v-show="!toolsCollapsed" class="tools-content">
       <div class="tool-tabs" role="tablist" aria-label="地图工具类型">
-        <button :class="{ active: toolTab === 'route' }" @click="toolTab = 'route'">路径导航</button>
-        <button :class="{ active: toolTab === 'draw' }" @click="openDrawingTools">智能绘图</button>
+        <button role="tab" :aria-selected="toolTab === 'route'" :class="{ active: toolTab === 'route' }" @click="toolTab = 'route'"><AppIcon name="route" :size="16" />路径导航</button>
+        <button role="tab" :aria-selected="toolTab === 'draw'" :class="{ active: toolTab === 'draw' }" @click="openDrawingTools"><AppIcon name="draw" :size="16" />智能绘图</button>
       </div>
       <div v-show="toolTab === 'route'">
         <TrafficCondition />
@@ -14,16 +15,17 @@
         <RouteNavigator ref="routeNavigatorRef" :map="map" :active="toolTab === 'route'" />
       </div>
       <MapDrawingTools v-if="drawingToolsMounted" v-show="toolTab === 'draw'" :map="map" :active="toolTab === 'draw'" />
+      </div>
     </div>
     
     <!-- 探索武汉按钮 (仅在地球视图中显示) -->
     <div class="start-button" v-if="!isInCityView">
-      <button @click="flyToWuhan" class="control-item"><span>定位武汉</span><b>开始探索城市 ↗</b></button>
+      <button @click="flyToWuhan" class="control-item"><span>WUHAN · CITY INTELLIGENCE</span><b>开始探索城市 <AppIcon name="arrow" :size="18" /></b></button>
     </div>
     
     <!-- 返回地球按钮 (仅在城市视图中显示) -->
     <div class="back-button" v-if="isInCityView">
-      <button @click="backToGlobe" class="control-item">← 返回地球视角</button>
+      <button @click="backToGlobe" class="control-item"><AppIcon name="globe" :size="16" />返回地球视角</button>
     </div>
     <Marker v-if="map" ref="markerRef" :map="map" />
   </div>
@@ -31,16 +33,15 @@
 
 <script setup>
 import SearchBox from './SearchBox.vue';
+import AppIcon from './AppIcon.vue';
 import { defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import mapboxgl from 'mapbox-gl';
 import { mapboxToken } from '../utils/token';
 import 'mapbox-gl/dist/mapbox-gl.css';
-import RouteNavigator from '@/components/RouteNavigator.vue';
 import Marker from './Marker.vue'; // 路径根据实际情况调整
-import TrafficCondition from '@/components/TrafficCondition.vue'; // 路径根据实际情况调整
-import MobilityPoiLayer from '@/components/MobilityPoiLayer.vue';
 import { searchPOI } from '@/utils/amapAPI';
 import { overviewOptions, WUHAN_BOUNDS } from '@/utils/mapView';
+import { shouldRender3D } from '@/utils/renderPreferences';
 
 
 const props = defineProps({
@@ -51,10 +52,11 @@ const props = defineProps({
   enable3D: {
     type: Boolean,
     default: true
-  }
+  },
+  performanceMode: { type: Boolean, default: true }
 });
 
-const emit = defineEmits(['city-changed', 'three-d-ready']);
+const emit = defineEmits(['city-changed', 'three-d-ready', 'camera-changed', 'request-detail']);
 
 // WebGL 实例内部有大量可变对象，不应被 Vue 递归代理。
 const map = shallowRef(null);
@@ -68,10 +70,14 @@ const mobilityPoiRef = ref(null);
 const threeDReady = ref(false);
 const toolTab = ref('route');
 const drawingToolsMounted = ref(false);
+const toolsCollapsed = ref(false);
 let styleRequestId = 0;
 let globeEndHandler = null;
 let last3DEnabled = null;
 const MapDrawingTools = defineAsyncComponent(() => import('@/components/MapDrawingTools.vue'));
+const RouteNavigator = defineAsyncComponent(() => import('@/components/RouteNavigator.vue'));
+const MobilityPoiLayer = defineAsyncComponent(() => import('@/components/MobilityPoiLayer.vue'));
+const TrafficCondition = defineAsyncComponent(() => import('@/components/TrafficCondition.vue'));
 
 const openDrawingTools = () => {
   drawingToolsMounted.value = true;
@@ -125,6 +131,12 @@ watch(
   }
 );
 
+watch(() => props.performanceMode, smooth => {
+  if (!map.value) return;
+  if (smooth) map.value.easeTo({ pitch: 0, duration: 250 });
+  configure3D();
+});
+
 const resolveStyleUrl = (styleId) => styleId.startsWith('mapbox://')
   ? styleId
   : `mapbox://styles/mapbox/${styleId}`;
@@ -134,7 +146,11 @@ const isStandardStyle = () => ['standard', 'standard-satellite'].includes(curren
 const configure3D = () => {
   if (!map.value?.isStyleLoaded?.()) return;
   // 全市总览不加载街区级建筑；放大后按用户的 3D 开关恢复。
-  const enabled = props.enable3D && isInCityView.value && map.value.getZoom() >= 13;
+  const enabled = shouldRender3D({
+    enabled: props.enable3D, performanceMode: props.performanceMode,
+    cityMode: isInCityView.value, zoom: map.value.getZoom(), pitch: map.value.getPitch()
+  });
+  if (last3DEnabled === enabled) return;
 
   try {
     if (isStandardStyle()) {
@@ -143,8 +159,7 @@ const configure3D = () => {
         map.value.setConfigProperty('basemap', 'lightPreset', 'day');
         last3DEnabled = enabled;
       }
-      threeDReady.value = enabled;
-      emit('three-d-ready', enabled);
+      if (threeDReady.value !== enabled) { threeDReady.value = enabled; emit('three-d-ready', enabled); }
       return;
     }
 
@@ -199,12 +214,6 @@ const configure3D = () => {
 
 
 // 改变地图样式
-const changeMapStyle = () => {
-  if (map.value) {
-    map.value.setStyle(resolveStyleUrl(currentStyle.value));
-  }
-};
-
 const threeDRetryTimers = [];
 
 // 取消尚未结束的视图切换，避免旧 moveend 回调把城市模式改回地球。
@@ -296,6 +305,7 @@ const backToGlobe = () => {
 const flyTo = (viewConfig) => {
   if (!map.value) return;
   if (viewConfig.preset === 'overview') return flyToWuhan();
+  if (viewConfig.pitch > 20) emit('request-detail');
   stopCameraTransition();
   map.value.flyTo({
     center: viewConfig.center,
@@ -380,12 +390,14 @@ async function executeAgentAction(action) {
     case 'show_facilities': {
       ensureCityMode();
       toolTab.value = 'route';
+      toolsCollapsed.value = false;
       await nextTick();
       return mobilityPoiRef.value?.setFacilities?.(args.kinds) || { message: '设施图层尚未就绪' };
     }
     case 'navigate':
       ensureCityMode();
       toolTab.value = 'route';
+      toolsCollapsed.value = false;
       await nextTick();
       if (/^(当前位置|地图中心|这里)$/.test(String(args.origin || '').trim())) {
         const center = map.value?.getCenter?.();
@@ -394,6 +406,7 @@ async function executeAgentAction(action) {
       return routeNavigatorRef.value?.planRoute?.(args) || Promise.reject(new Error('导航工具尚未就绪'));
     case 'open_tool':
       ensureCityMode();
+      toolsCollapsed.value = false;
       if (args.tool === 'draw') openDrawingTools();
       else toolTab.value = 'route';
       return { message: `已打开${args.tool === 'draw' ? '智能绘图' : '路径导航'}工具` };
@@ -436,7 +449,7 @@ const handleSearch = (location) => {
     map.value.flyTo({
       center: [lng, lat],
       zoom: 16.2,
-      pitch: props.enable3D ? 62 : 0,
+      pitch: props.enable3D && !props.performanceMode ? 50 : 0,
       bearing: 0,
       duration: 800
     });
@@ -478,6 +491,8 @@ onMounted(() => {
       renderWorldCopies: false,
       maxTileCacheSize: 256,
       performanceMetricsCollection: false,
+      contextCreateOptions: { powerPreference: 'high-performance' },
+      language: 'zh-Hans',
       collectResourceTiming: false,
       attributionControl: false,
       antialias: false,
@@ -506,7 +521,13 @@ onMounted(() => {
       configure3D();
     });
 
-    map.value.on('moveend', configure3D);
+    map.value.on('moveend', () => {
+      configure3D();
+      const center = map.value.getCenter();
+      emit('camera-changed', [center.lng, center.lat]);
+    });
+    // Camera movement can end while tiles are still loading. Recheck at idle;
+    // configure3D exits immediately when the effective state has not changed.
     map.value.on('idle', configure3D);
     map.value.on('click', () => { if (!isInCityView.value) flyToWuhan(); });
 

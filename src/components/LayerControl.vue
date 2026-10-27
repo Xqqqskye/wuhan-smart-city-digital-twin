@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from 'vue';
+import AppIcon from './AppIcon.vue';
 
 const open = ref(false);
 const props = defineProps({
@@ -30,7 +31,7 @@ function toggle3D() {
 <template>
   <div class="layer-control">
     <button class="trigger" :class="{ active: open }" :aria-expanded="open" @click="open = !open">
-      <span class="layers-icon">▱</span><span class="trigger-label">图层</span>
+      <AppIcon name="layers" :size="18" /><span class="trigger-label">图层</span>
     </button>
     <transition name="pop">
       <section v-if="open" class="menu">
@@ -54,7 +55,7 @@ function toggle3D() {
         </div>
 
         <div class="mode-row">
-          <div><strong>3D 城市</strong><small>建筑、地标与动态光照</small></div>
+          <div><strong>3D 城市</strong><small>在倾斜的街区视角显示建筑与地标</small></div>
           <button class="switch" :class="{ on: enable3D }" role="switch" :aria-checked="enable3D" @click="toggle3D"><i></i></button>
         </div>
       </section>

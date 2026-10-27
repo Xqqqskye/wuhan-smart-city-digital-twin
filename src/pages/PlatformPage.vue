@@ -1,14 +1,16 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, defineAsyncComponent, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import BannerBar from '@/components/BannerBar.vue';
-import EnvironmentPanel from '@/components/EnvironmentPanel.vue';
-import QwenAssistant from '@/components/QwenAssistant.vue';
 import SceneViewer3D from '@/components/SceneViewer3D.vue';
 import TopButtons from '@/components/TopButtons.vue';
-import TrafficRestriction from '@/components/TrafficRestriction.vue';
 import ViewControl from '@/components/ViewControl.vue';
-import { executeCityQuery } from '@/utils/cityDataService';
+import { loadPerformanceMode, savePerformanceMode } from '@/utils/renderPreferences';
+import '@/assets/platform.css';
+
+const EnvironmentPanel = defineAsyncComponent(() => import('@/components/EnvironmentPanel.vue'));
+const TrafficRestriction = defineAsyncComponent(() => import('@/components/TrafficRestriction.vue'));
+const QwenAssistant = defineAsyncComponent(() => import('@/components/QwenAssistant.vue'));
 
 const router = useRouter();
 const mapViewerRef = ref(null);
@@ -18,6 +20,14 @@ const enable3D = ref(true);
 const currentCity = ref('武汉市');
 const cityMode = ref(false);
 const panelsVisible = ref(true);
+const performanceMode = ref(loadPerformanceMode());
+const agentMounted = ref(false);
+const coordinates = ref([114.3, 30.55]);
+
+function togglePerformanceMode() {
+  performanceMode.value = !performanceMode.value;
+  savePerformanceMode(performanceMode.value);
+}
 
 const viewLabel = computed(() => cityMode.value ? `${currentCity.value} · 城市视图` : '全球态势 · 地球视图');
 const styleNames = {
@@ -33,14 +43,23 @@ function handleChangeMapStyle(styleId) {
 
 function handleToggle3D(enabled) {
   enable3D.value = enabled;
+  if (enabled && performanceMode.value) {
+    performanceMode.value = false;
+    savePerformanceMode(false);
+  }
 }
 
 function handleCityChanged(city) {
   cityMode.value = Boolean(city);
+  if (city) agentMounted.value = true;
   if (city) currentCity.value = city;
 }
 
 function handleViewControl(config) {
+  if (config.pitch > 20 && performanceMode.value) {
+    performanceMode.value = false;
+    savePerformanceMode(false);
+  }
   mapViewerRef.value?.flyTo?.(config);
 }
 
@@ -50,7 +69,8 @@ function getAgentContext() {
     cityMode: cityMode.value,
     mapStyle: currentMapStyle.value,
     mapStyleName: currentStyleName.value,
-    enable3D: enable3D.value,
+    enable3D: enable3D.value && !performanceMode.value,
+    performanceMode: performanceMode.value,
     ...(mapViewerRef.value?.getAgentContext?.() || {})
   };
 }
@@ -69,7 +89,8 @@ async function handleAgentAction(action) {
   return mapViewerRef.value?.executeAgentAction?.(action) || Promise.reject(new Error('地图尚未就绪'));
 }
 
-function handleAgentQuery(action) {
+async function handleAgentQuery(action) {
+  const { executeCityQuery } = await import('@/utils/cityDataService');
   return executeCityQuery(action, currentCity.value);
 }
 
@@ -84,15 +105,20 @@ function goHome() {
       ref="mapViewerRef"
       :map-style="currentMapStyle"
       :enable3-d="enable3D"
+      :performance-mode="performanceMode"
       @city-changed="handleCityChanged"
+      @camera-changed="coordinates = $event"
+      @request-detail="performanceMode = false; savePerformanceMode(false)"
     />
 
     <BannerBar :view-label="viewLabel" @home="goHome" />
     <TopButtons
       :map-style="currentMapStyle"
       :enable3-d="enable3D"
+      :performance-mode="performanceMode"
       @change-map-style="handleChangeMapStyle"
       @toggle-3d="handleToggle3D"
+      @toggle-performance="togglePerformanceMode"
     />
     <ViewControl v-if="cityMode" @view-control="handleViewControl" />
 
@@ -108,7 +134,7 @@ function goHome() {
     </aside>
 
     <!-- 城市智能体面板：进入城市视图后，作为右侧数据面板的一部分展示 -->
-    <aside v-show="cityMode" class="right-panels">
+    <aside v-if="agentMounted" v-show="cityMode" class="right-panels agent-sidebar">
       <QwenAssistant
         :city="currentCity"
         :city-mode="cityMode"
@@ -120,10 +146,10 @@ function goHome() {
     </aside>
 
     <div class="system-bar">
-      <span><i class="online"></i> SYSTEM ONLINE</span>
-      <span>BASEMAP · {{ currentStyleName }}</span>
-      <span class="coordinates">114.30° E&nbsp;&nbsp;30.55° N</span>
-      <span>MAPBOX GL · LIVE</span>
+      <span><i class="online"></i> 城市服务已连接</span>
+      <span>{{ currentStyleName }} · {{ performanceMode ? '流畅模式' : '精细模式' }}</span>
+      <span class="coordinates">{{ coordinates[0].toFixed(4) }}° E&nbsp; {{ coordinates[1].toFixed(4) }}° N</span>
+      <span>WUHAN · 城市智能体</span>
     </div>
   </main>
 </template>

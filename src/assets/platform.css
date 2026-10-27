@@ -1,0 +1,258 @@
+/* Shared workspace chrome. Opaque surfaces avoid blurring the WebGL canvas. */
+#app .platform-page {
+  --ink: #203a47;
+  --muted: #778b96;
+  --accent: #087f83;
+  --line: #e1e9ed;
+  --soft: #f3f7f8;
+  --surface: #fff;
+  --panel-shadow: 0 8px 32px #183e5214, 0 1px 4px #183e5208;
+  color-scheme: light;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+#app .platform-page button { transition: background-color .15s, border-color .15s, color .15s; }
+#app .platform-page button:focus-visible, #app .platform-page input:focus-visible, #app .platform-page textarea:focus-visible { outline: 2px solid #129fa5; outline-offset: 3px; }
+#app .platform-page .banner-bar { height: 64px; padding: 0 24px; background: #fff; border-bottom: 1px solid var(--line); }
+#app .platform-page .brand { gap: 12px; padding: 0; color: var(--ink); }
+#app .platform-page .brand-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; color: #fff; background: #123f4b; }
+#app .platform-page .brand strong { font-size: 17px; letter-spacing: .02em; font-weight: 750; }
+#app .platform-page .brand em { margin-left: 5px; font-size: 15px; font-weight: 500; font-style: normal; color: #506974; }
+#app .platform-page .brand small { margin-top: 3px; font: 8px/1.4 sans-serif; letter-spacing: .16em; color: #899ba4; }
+#app .platform-page .view-label { position: absolute; left: 43%; margin: 0; font-size: 11px; letter-spacing: .02em; color: #69818c; }
+#app .platform-page .view-label i { background: #159d84; box-shadow: none; }
+#app .platform-page .top-buttons { top: 13px; right: 126px; gap: 9px; }
+#app .platform-page .top-buttons .performance-toggle { display: flex; gap: 6px; align-items: center; height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #dce7ea; background: #fff; color: #58717b; font-size: 11px; }
+#app .platform-page .top-buttons .performance-toggle.enabled { color: #087d71; background: #eef8f4; border-color: #dbebe3; }
+#app .platform-page .top-buttons .performance-toggle span { color: inherit; margin: 0; }
+#app .platform-page .layer-control .trigger { height: 36px; border: 1px solid var(--line); border-radius: 8px; color: #526b77; font-size: 12px; background: #fff; }
+#app .platform-page .layer-control .trigger:hover, #app .platform-page .layer-control .trigger.active { color: #087f83; background: #edf7f7; border-color: #bededc; }
+#app .platform-page .view-control { top: 13px; right: 20px; }
+#app .platform-page .view-trigger { height: 36px; width: 94px; white-space: nowrap; border-color: var(--line); border-radius: 8px; color: #526b77; background: #fff; }
+#app .platform-page .view-trigger:hover, #app .platform-page .view-trigger.active { color: #087f83; background: #edf7f7; border-color: #bededc; }
+#app .platform-page .globe-icon, #app .platform-page .chevron { color: #087f83; stroke: #087f83; }
+#app .platform-page .view-menu, #app .platform-page .layer-control .menu { color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--panel-shadow); backdrop-filter: none; }
+#app .platform-page .view-menu { top: 46px; width: 240px; padding: 9px; }
+#app .platform-page .view-menu .menu-title { color: #8096a0; font: 10px/1.5 sans-serif; letter-spacing: .08em; }
+#app .platform-page .view-menu button { min-height: 58px; color: #345363; }
+#app .platform-page .view-menu button:hover { color: #087f83; background: #f0f7f7; }
+#app .platform-page .view-copy b { font-size: 12px; font-weight: 600; }
+#app .platform-page .view-copy small { color: #8b9ba3; font-size: 10px; }
+#app .platform-page .view-icon { width: 33px; height: 33px; color: #087f83; border-color: #d6e7e9; background: #f1f8f8; }
+#app .platform-page .view-arrow { color: #087f83; }
+#app .platform-page .layer-control .menu { top: 46px; }
+#app .platform-page .layer-control .menu::before { display: none; }
+#app .platform-page .layer-control .menu header small { color: #81959f; }
+#app .platform-page .layer-control .menu header > button { color: #6d8791; }
+#app .platform-page .style-card { color: #506b78; border-color: #e1e9ed; background: #f8fafb; box-shadow: none; }
+#app .platform-page .style-card.selected { color: #087f83; border-color: #138d90; box-shadow: 0 0 0 1px #138d90; }
+#app .platform-page .style-card > small, #app .platform-page .mode-row small { color: #91a2aa; }
+#app .platform-page .mode-row { border-top-color: var(--line); }
+#app .platform-page .mode-row .switch { background: #dce5e8; }
+#app .platform-page .mode-row .switch.on { background: #0b8e90; }
+#app .platform-page .mode-row .switch.on i { background: #fff; box-shadow: none; }
+
+#app .platform-page .map-wrapper .search-container { top: 84px; left: 20px; width: 300px; }
+#app .platform-page .search-box { height: 46px; padding: 0 14px; border: 1px solid #dce6eb; border-radius: 12px; background: #fff; box-shadow: var(--panel-shadow); }
+#app .platform-page .search-box .search-icon { flex-shrink: 0; margin-right: 10px; color: #76919d; filter: none; }
+#app .platform-page .search-box input { min-width: 0; color: var(--ink); font-size: 12px; letter-spacing: 0; }
+#app .platform-page .search-box input::placeholder { color: #95a5ad; }
+#app .platform-page .search-box .clear-btn { color: #7a909c; }
+#app .platform-page .search-suggestions { border-color: var(--line); background: #fff; box-shadow: var(--panel-shadow); }
+#app .platform-page .suggestion-item { gap: 7px; padding: 12px; border-bottom-color: #edf2f4; }
+#app .platform-page .suggestion-item:hover { background: #f0f8f8; }
+#app .platform-page .suggestion-title { font-size: 12px; color: var(--ink); }
+#app .platform-page .suggestion-address { font-size: 10px; line-height: 1.6; color: #80939d; }
+#app .platform-page .search-error { background: #fff8f4; color: #ac593f; font-size: 11px; }
+#app .platform-page .loading-indicator { top: 14px; right: 12px; transform: none; border-color: #0b8e90; border-top-color: transparent; animation: workspace-spin .8s linear infinite; }
+@keyframes workspace-spin { to { transform: rotate(360deg); } }
+#app .platform-page .map-wrapper .back-button { top: 140px; left: 22px; }
+#app .platform-page .back-button button { display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 9px; color: #426673; background: #fffffff2; border: 1px solid #dce6eb; border-radius: 7px; box-shadow: none; font-size: 10px; }
+#app .platform-page .back-button button:hover { color: #087f83; background: #fff; transform: none; }
+#app .platform-page .map-wrapper .controls { top: 180px; left: 20px; width: 300px; max-height: calc(100dvh - 230px); padding: 0; color: var(--ink); background: #fff; border: 1px solid #dce6eb; border-radius: 14px; box-shadow: var(--panel-shadow); scrollbar-width: thin; scrollbar-color: #d6e4e8 transparent; }
+#app .platform-page .controls .controls-title { min-height: 65px; padding: 13px 15px; border-bottom: 1px solid #edf1f3; }
+#app .platform-page .controls-title > div { display: flex; flex-direction: column; gap: 5px; }
+#app .platform-page .controls-title small { color: #8c9ea6; font: 8px/1.2 sans-serif; letter-spacing: .14em; }
+#app .platform-page .controls-title strong { color: #274b5c; font-size: 14px; font-weight: 650; }
+#app .platform-page .controls-title .tools-collapse { display: grid; place-items: center; width: 28px; height: 28px; margin: 0; padding: 0; border: 0; border-radius: 7px; color: #7c929c; background: #f5f8f9; }
+#app .platform-page .tools-content { padding: 0 13px 14px; }
+#app .platform-page .controls .tool-tabs { gap: 4px; margin-top: 12px; padding: 4px; background: #f1f5f6; border: 0; border-radius: 9px; }
+#app .platform-page .controls .tool-tabs button { display: flex; justify-content: center; align-items: center; gap: 6px; height: 33px; margin: 0; padding: 0; border: 0; border-radius: 6px; font-size: 11px; color: #78909b; background: transparent; }
+#app .platform-page .controls .tool-tabs button.active { color: #0c8084; background: #fff; box-shadow: 0 1px 4px #193b5210; font-weight: 650; }
+#app .platform-page .traffic-condition-wrapper > .glow-button { width: 100%; height: 30px; min-height: 30px; margin: 10px 0 0; color: #6e8792; border: 1px solid #e6edef; border-radius: 7px; background: #fafcfc; font-size: 10px; }
+#app .platform-page .trafficConditionModule { margin: 5px 0; background: #f4f8f9; border: 1px solid var(--line); }
+#app .platform-page .trafficConditionModule .glow-button { color: #5d7987; font-size: 10px; }
+#app .platform-page .trafficConditionModule .glow-button:hover { color: #087f83; background: #e8f4f3; }
+#app .platform-page .mobility-poi { margin-top: 10px; padding: 10px; border-color: #e7eef1; border-radius: 10px; background: #fafcfc; }
+#app .platform-page .poi-heading small { display: none; }
+#app .platform-page .poi-heading strong { color: #758c97; font-size: 10px; }
+#app .platform-page .poi-heading button { color: #4b838a !important; border: 0 !important; background: transparent !important; }
+#app .platform-page .facility-switches { gap: 7px; margin-top: 5px; }
+#app .platform-page .facility-switches button { height: 31px; color: #7a919c !important; border-color: #e1eaed !important; border-radius: 7px !important; background: #fff !important; font-size: 10px !important; }
+#app .platform-page .facility-switches button.active { color: #0a7f81 !important; border-color: #bee2df !important; background: #edf8f5 !important; }
+#app .platform-page .facility-switches .parking { background: #d2ece9; color: #087f83; }
+#app .platform-page .facility-switches .charging { background: #fff0c8; color: #947025; }
+#app .platform-page .poi-status { margin-top: 8px; color: #8b9da5; font-size: 9px; line-height: 1.6; }
+#app .platform-page .poi-status.error { color: #bc694e; }
+#app .platform-page .poi-note { display: none; }
+#app .platform-page .poi-status::after { content: ' · POI 数据'; }
+
+#app .platform-page .route-planner { padding-top: 12px; }
+#app .platform-page .profile-switch { gap: 5px; }
+#app .platform-page .profile-switch button { height: 34px; color: #6c8490; border: 1px solid #e3ebee; border-radius: 7px; background: #fff; font-size: 10px; }
+#app .platform-page .profile-switch button span { color: #7f969e; }
+#app .platform-page .profile-switch button.active { color: #087f83; border-color: #bfdfdc; background: #edf7f5; font-weight: 600; }
+#app .platform-page .waypoints { margin-top: 12px; padding-right: 30px; }
+#app .platform-page .place-field { height: 57px; margin-bottom: 8px; padding-left: 13px; gap: 12px; border-color: #e1e9ed; border-radius: 9px; background: #f7f9fa; }
+#app .platform-page .place-field.focused { border-color: #50a8a7; background: #f4faf9; }
+#app .platform-page .place-field small { margin-bottom: 4px; color: #9aacb3; font-size: 9px; }
+#app .platform-page .place-field input { color: #294f5e; font: 12px/1.4 inherit; font-size: 12px; }
+#app .platform-page .place-field input::placeholder { color: #9baeb6; font-size: 10px; }
+#app .platform-page .place-field > button { color: #6c9a9e !important; }
+#app .platform-page .point { width: 7px; height: 7px; border: 2px solid #fff; box-shadow: 0 0 0 2px currentColor; }
+#app .platform-page .point-origin { color: #11a48a; background: #11a48a; }
+#app .platform-page .point-destination { color: #ec926d; background: #ec926d; }
+#app .platform-page .controls .swap { top: 44px; color: #517882 !important; border: 1px solid #e1eaed; background: #fff; }
+#app .platform-page .place-suggestions { background: #fff; border-color: var(--line); box-shadow: var(--panel-shadow); }
+#app .platform-page .place-suggestions li button { background: #fff !important; }
+#app .platform-page .place-suggestions li button:hover { background: #f2f8f8 !important; }
+#app .platform-page .place-suggestions strong { color: #385a6a; font-size: 11px; }
+#app .platform-page .place-suggestions span { color: #869ca5; font-size: 9px; }
+#app .platform-page .route-hint { min-height: 20px; margin: 1px 0 10px; padding: 0 2px; border: 0; color: #97a8af; background: transparent; font-size: 9px; line-height: 1.6; }
+#app .platform-page .route-actions { grid-template-columns: 1fr 54px; gap: 8px; }
+#app .platform-page .route-actions button { height: 38px; color: #7d939d; border-color: #e1eaed; border-radius: 8px; background: #fff; font-size: 11px; }
+#app .platform-page .route-actions .primary { color: #fff; border-color: #087f83; background: #087f83; box-shadow: none; font-weight: 600; }
+#app .platform-page .route-actions .primary:not(:disabled):hover { background: #066b71; transform: none; }
+#app .platform-page .route-actions button:disabled { opacity: 1; color: #97acb2; border-color: #e4ecee; background: #edf2f3; cursor: not-allowed; }
+#app .platform-page .route-error { font-size: 10px; color: #ba6049; }
+#app .platform-page .route-options { gap: 7px; margin-top: 12px; }
+#app .platform-page .route-options button { gap: 8px; padding: 10px; color: #456774; border-color: #e0eaed; background: #fafcfc; border-radius: 8px; }
+#app .platform-page .route-options button.active { border-color: #8dc8c3; background: #eff8f5; }
+#app .platform-page .route-options strong { color: #087f83; font-size: 10px; }
+#app .platform-page .route-options span { color: #7f959f; font-size: 10px; }
+#app .platform-page .turn-list { margin-top: 10px; padding: 11px; border-color: #dfebe6; border-radius: 9px; background: #f7fbf9; }
+#app .platform-page .turn-title { color: #188a72; font-size: 11px; }
+#app .platform-page .turn-list li { padding: 9px 0; border-top-color: #e3eeeb; }
+#app .platform-page .turn-list li > span { color: #258477; background: #e0f2ed; }
+#app .platform-page .turn-list p { color: #526f79; font-size: 11px; }
+#app .platform-page .turn-list small { color: #91a49f; font-size: 9px; }
+#app .platform-page .route-meta span { color: #749089; background: #eaf3ee; font-size: 9px; }
+
+#app .platform-page .right-panels { top: 84px; right: 20px; width: 356px; max-height: calc(100dvh - 130px); gap: 12px; }
+#app .platform-page .agent-sidebar { overflow: visible; }
+#app .platform-page .agent-panel { color: var(--ink); background: #fff; border: 1px solid #dce6eb; border-radius: 16px; box-shadow: var(--panel-shadow); }
+#app .platform-page .agent-panel > header { min-height: 76px; gap: 10px; padding: 0 18px; border-color: #edf1f3; background: #fff; }
+#app .platform-page .agent-logo { width: 35px; height: 35px; border-radius: 11px; color: #087f83; background: #e7f3ef; box-shadow: none; }
+#app .platform-page .header-title small { font: 8px/1.4 sans-serif; letter-spacing: .15em; color: #94a9af; }
+#app .platform-page .header-title strong { font-size: 15px; font-weight: 650; color: #234653; letter-spacing: .01em; }
+#app .platform-page .header-title em { margin-left: 5px; font: 9px/1.3 sans-serif; font-style: normal; color: #7e9d9d; }
+#app .platform-page .agent-panel header button { display: grid; place-items: center; color: #849ba4; }
+#app .platform-page .monitor-state { color: #91a4ac; font-size: 9px; }
+#app .platform-page .monitor-state.online i { animation: none; box-shadow: none; }
+#app .platform-page .agent-panel .content { height: min(650px, calc(100dvh - 215px)); min-height: 310px; padding: 0 17px 12px; display: flex; flex-direction: column; gap: 0; }
+#app .platform-page .agent-panel .messages { flex: 1; min-height: 80px; max-height: none; padding-top: 20px; margin-bottom: 13px; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: thin; scrollbar-color: #e0e8ec transparent; }
+#app .platform-page .agent-welcome { padding: 6px 4px 0; }
+#app .platform-page .welcome-symbol { display: grid; place-items: center; width: 58px; height: 58px; margin-bottom: 20px; border: 1px solid #d4e9e1; border-radius: 19px; color: #087f83; background: #f0f8f3; }
+#app .platform-page .agent-welcome > small { color: #94a8ae; font: 8px/1.5 sans-serif; letter-spacing: .17em; }
+#app .platform-page .agent-welcome h2 { margin: 9px 0 12px; color: #234c59; font-size: 29px; line-height: 1.45; letter-spacing: -.04em; font-weight: 650; }
+#app .platform-page .agent-welcome > p { margin: 0 0 16px; color: #8398a1; font-size: 11px; line-height: 1.9; }
+#app .platform-page .starter-cards { display: grid; gap: 8px; }
+#app .platform-page .starter-cards button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px; text-align: left; color: #9eb4bc; background: #fbfcfc; border: 1px solid #e8eef0; border-radius: 10px; cursor: pointer; }
+#app .platform-page .starter-cards button:hover { background: #f0f8f5; border-color: #c0dfd4; }
+#app .platform-page .starter-icon { display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; border: 1px solid #e2ece9; border-radius: 9px; color: #2b8a7d; background: #fff; }
+#app .platform-page .starter-cards button > span:nth-child(2) { min-width: 0; flex: 1; }
+#app .platform-page .starter-cards b { display: block; color: #3f6570; font-size: 11px; font-weight: 550; }
+#app .platform-page .starter-cards small { display: block; margin-top: 5px; font-size: 9px; color: #9aadb4; }
+#app .platform-page .agent-capabilities { display: flex; gap: 9px; justify-content: center; margin-top: 18px; color: #9eb1b8; font-size: 9px; }
+#app .platform-page .agent-capabilities i { font-style: normal; }
+#app .platform-page .agent-panel .avatar { width: 25px; height: 25px; flex-basis: 25px; background: #087f83; }
+#app .platform-page .agent-panel .message { gap: 9px; margin-bottom: 17px; }
+#app .platform-page .agent-panel .message-body > p { padding: 10px 12px; background: #f2f6f7; color: #456977; font-size: 12px; line-height: 1.85; }
+#app .platform-page .agent-panel .message.user .message-body > p { color: #fff; background: #14868b; }
+#app .platform-page .agent-panel .message.error .message-body > p { color: #ae6550; background: #fff4ef; }
+#app .platform-page .action-run { grid-template-columns: 7px 1fr; padding: 9px; font-size: 10px; }
+#app .platform-page .action-run small { grid-column: 2; font-size: 9px; line-height: 1.6; overflow-wrap: anywhere; }
+#app .platform-page .task-plan li { font-size: 10px; }
+#app .platform-page .agent-panel .suggestions { flex-shrink: 0; gap: 5px; margin-bottom: 11px; }
+#app .platform-page .suggestions button { padding: 5px 8px; border-color: #e0e9ed; border-radius: 6px; color: #819ba5; background: #fafcfc; font-size: 9px; }
+#app .platform-page .agent-panel .composer { flex-shrink: 0; align-items: flex-end; gap: 8px; padding: 10px; border: 1px solid #dce8e9; border-radius: 12px; background: #fbfdfd; }
+#app .platform-page .composer:focus-within { border-color: #89bcb8; }
+#app .platform-page .composer textarea { min-width: 0; max-height: 90px; padding: 3px 1px; border: 0; color: #325663; background: transparent; font-size: 12px; line-height: 1.6; border-radius: 0; }
+#app .platform-page .composer textarea:focus { box-shadow: none; }
+#app .platform-page .composer textarea::placeholder { color: #9db0b7; }
+#app .platform-page .composer button { width: 31px; height: 31px; flex-shrink: 0; border-radius: 8px; color: #fff; background: #087f83; box-shadow: none; font-size: 18px; }
+#app .platform-page .composer button:disabled { color: #88a6a5; background: #e5efec; opacity: 1; }
+#app .platform-page .agent-panel footer { min-height: 29px; margin-top: 5px; padding-top: 8px; border: 0; color: #9aafb6; font-size: 8px; }
+#app .platform-page .agent-panel footer .refresh { padding: 3px 0; border: 0; background: transparent; color: #77959f; }
+#app .platform-page .agent-panel .profile-editor { flex-shrink: 0; max-height: 53%; margin-top: 12px; overflow: auto; overscroll-behavior: contain; }
+#app .platform-page .agent-panel.collapsed > header { border-bottom: 0; }
+
+#app .platform-page .map-inspector { color: #335969; }
+#app .platform-page .geo-readout div, #app .platform-page .history-bar, #app .platform-page .radius-editor, #app .platform-page .measurement-result { border-color: #e0eaed; background: #f5f9f8; }
+#app .platform-page .geo-readout span, #app .platform-page .view-readout { color: #8ca2ac; font-size: 9px; }
+#app .platform-page .geo-readout strong, #app .platform-page .measurement-result strong { color: #2c6270; font-size: 12px; }
+#app .platform-page .drawing-tools button { min-height: 37px; color: #5c7e8b !important; border-color: #e0eaed !important; border-radius: 7px !important; background: #f8fbfc !important; font-size: 11px; }
+#app .platform-page .drawing-tools button.active { color: #087f83 !important; border-color: #96cbc5 !important; background: #eaf6f2 !important; }
+#app .platform-page .history-bar > span, #app .platform-page .history-bar button, #app .platform-page .measurement-result > span { color: #548e89; }
+#app .platform-page .radius-editor label, #app .platform-page .radius-editor span, #app .platform-page .measurement-result small { color: #6f9099; font-size: 10px; }
+#app .platform-page .radius-editor input { height: 30px; color: #315d69; border-color: #cbdfe0; background: #fff; font-size: 12px; }
+#app .platform-page .radius-editor button { color: #438f8a !important; border-color: #d4e4e6; background: #fff; }
+#app .platform-page .instruction { color: #809da6; border-color: #8cc5b8; background: #f3f9f6; font-size: 10px; line-height: 1.6; }
+#app .platform-page .clear-all { color: #ad796b !important; border-color: #eedfd9 !important; background: #fffaf7 !important; font-size: 10px !important; }
+#app .platform-page .start-button { bottom: 13%; }
+#app .platform-page .start-button button { min-width: 238px; padding: 16px 22px; align-items: flex-start; gap: 9px; color: #fff; background: #0b7e83; border: 1px solid #67b6af; border-radius: 13px; box-shadow: 0 8px 32px #001e3a30; }
+#app .platform-page .start-button button:hover { background: #086d74; }
+#app .platform-page .start-button button span { font-size: 8px; letter-spacing: .1em; color: #b5e4da; opacity: 1; }
+#app .platform-page .start-button button b { display: flex; align-items: center; justify-content: space-between; gap: 28px; width: 100%; font-size: 15px; }
+#app .platform-page .panel-switch { top: 67px; right: 23px; }
+#app .platform-page .panel-switch button { padding: 4px 0; color: #6f9fba; font-size: 9px; }
+#app .platform-page .system-bar { height: 30px; padding: 0 22px; gap: 22px; color: #91a6b0; background: #fff; border-top: 1px solid #dce6eb; font: 9px/1 sans-serif; letter-spacing: .02em; }
+#app .platform-page .system-bar .online { width: 5px; height: 5px; background: #169b82; box-shadow: none; }
+#app .platform-page .mapboxgl-ctrl-bottom-left { bottom: 36px; left: 18px; }
+#app .platform-page .mapboxgl-ctrl-scale { border-color: #7e9ba6; color: #617e8b; background: #ffffffdb; font-size: 9px; }
+#app .platform-page .mapboxgl-popup-content { border: 1px solid #e0e9ed; border-radius: 12px; box-shadow: var(--panel-shadow); }
+@media (max-height: 820px) and (min-width: 901px) {
+  #app .platform-page .agent-welcome { padding-top: 0; }
+  #app .platform-page .welcome-symbol { width: 43px; height: 43px; margin-bottom: 12px; border-radius: 14px; }
+  #app .platform-page .agent-welcome h2 { font-size: 24px; margin-bottom: 8px; }
+  #app .platform-page .agent-welcome > p { margin-bottom: 14px; }
+  #app .platform-page .starter-cards button { padding: 9px; }
+  #app .platform-page .agent-capabilities { margin-top: 12px; }
+}
+@media (max-width: 1150px) {
+  #app .platform-page .right-panels { width: 320px; right: 14px; }
+  #app .platform-page .map-wrapper .controls, #app .platform-page .map-wrapper .search-container { width: 280px; left: 14px; }
+  #app .platform-page .map-wrapper .back-button { left: 16px; }
+  #app .platform-page .header-title em { display: none; }
+  #app .platform-page .agent-panel > header { gap: 8px; padding: 0 14px; }
+  #app .platform-page .agent-panel .content { padding-inline: 13px; }
+}
+@media (max-width: 900px) {
+  #app .platform-page .right-panels:not(.agent-sidebar) { display: none; }
+  #app .platform-page .right-panels.agent-sidebar { display: block; top: auto; bottom: 45px; width: 320px; right: 14px; z-index: 29; }
+  #app .platform-page .agent-panel .content { height: min(480px, calc(100dvh - 185px)); }
+  #app .platform-page .agent-panel > header { min-height: 60px; }
+  #app .platform-page .agent-welcome h2 { font-size: 24px; }
+  #app .platform-page .welcome-symbol { display: none; }
+  #app .platform-page .brand em { display: none; }
+}
+@media (max-width: 620px) {
+  #app .platform-page .banner-bar { height: 60px; padding-inline: 14px; }
+  #app .platform-page .brand-icon { width: 31px; height: 31px; border-radius: 9px; }
+  #app .platform-page .brand strong { font-size: 15px; }
+  #app .platform-page .top-buttons { right: 99px; top: 12px; gap: 4px; }
+  #app .platform-page .top-buttons .performance-toggle { width: 34px; padding: 0; justify-content: center; }
+  #app .platform-page .performance-toggle span { display: none; }
+  #app .platform-page .layer-control .trigger { width: 34px; }
+  #app .platform-page .view-control { top: 12px; right: 10px; }
+  #app .platform-page .view-trigger { width: 80px; padding-inline: 6px; gap: 4px; }
+  #app .platform-page .map-wrapper .search-container { width: calc(100vw - 28px); top: 74px; }
+  #app .platform-page .map-wrapper .back-button { top: 131px; }
+  #app .platform-page .map-wrapper .controls { top: 169px; max-height: calc(100dvh - 295px); width: 270px; }
+  #app .platform-page .agent-sidebar .agent-panel:not(.collapsed) { max-height: calc(100dvh - 180px); }
+  #app .platform-page .agent-sidebar .agent-panel > header { min-height: 57px; }
+  #app .platform-page .agent-sidebar .agent-panel .content { height: min(490px, calc(100dvh - 245px)); }
+  #app .platform-page .right-panels.agent-sidebar { bottom: 43px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app .platform-page *, #app .platform-page *::before, #app .platform-page *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

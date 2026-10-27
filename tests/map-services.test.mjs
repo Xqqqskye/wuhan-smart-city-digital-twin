@@ -2,9 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchAmap, gcj02ToWgs84, getAmapRoute, searchPOI, searchPOIsInBounds, wgs84ToGcj02 } from '../src/utils/amapAPI.js';
 import { WUHAN_BOUNDS, overviewOptions } from '../src/utils/mapView.js';
+import { loadPerformanceMode, shouldRender3D } from '../src/utils/renderPreferences.js';
 
 const reply = data => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
 const poi = { id: 'test-poi', name: '武汉大学测试充电站', location: '114.363,30.539' };
+
+test('流畅模式默认开启，只有精细模式的倾斜街区视角渲染三维模型', () => {
+  assert.equal(loadPerformanceMode(), true);
+  const view = { enabled: true, performanceMode: false, cityMode: true, zoom: 16, pitch: 50 };
+  assert.equal(shouldRender3D(view), true);
+  for (const change of [{ performanceMode: true }, { cityMode: false }, { enabled: false }, { pitch: 0 }, { zoom: 10 }]) {
+    assert.equal(shouldRender3D({ ...view, ...change }), false);
+  }
+});
 
 test('坐标转换往返误差小于两米', () => {
   const point = [114.363, 30.539];

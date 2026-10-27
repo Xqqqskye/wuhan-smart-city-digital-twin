@@ -1,4 +1,5 @@
 <script setup>
+import AppIcon from './AppIcon.vue';
 defineProps({ viewLabel: { type: String, default: '全球态势 · 地球视图' } });
 defineEmits(['home']);
 </script>
@@ -6,8 +7,8 @@ defineEmits(['home']);
 <template>
   <header class="banner-bar">
     <button class="brand" aria-label="返回首页" @click="$emit('home')">
-      <span class="brand-icon"><i></i><i></i><i></i></span>
-      <span><strong>武汉城市运行中心</strong><small>WUHAN CITY OPERATION CENTER</small></span>
+      <span class="brand-icon"><AppIcon name="city" :size="23" /></span>
+      <span><strong>武汉 <em>城市智能体</em></strong><small>WUHAN CITY INTELLIGENCE</small></span>
     </button>
     <div class="view-label"><i></i>{{ viewLabel }}</div>
   </header>

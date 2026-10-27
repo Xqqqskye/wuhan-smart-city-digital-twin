@@ -35,6 +35,7 @@ let lastLoadedBounds = null;
 let lastLoadedAt = 0;
 const viewportZoom = ref(0);
 let lastLoadedKinds = '';
+let syncFrame = null;
 
 const isLoading = computed(() => loading.parking || loading.charging);
 const visibleCount = computed(() => Object.entries(facilities)
@@ -172,9 +173,13 @@ function syncMap() {
     popup = null;
     return;
   }
-  if (!ensureLayers()) return;
-  boundMap.getSource(sourceId)?.setData(getFeatureCollection());
-  bindInteractions();
+  if (syncFrame !== null) return;
+  syncFrame = requestAnimationFrame(() => {
+    syncFrame = null;
+    if (!boundMap || !props.active || !ensureLayers()) return;
+    boundMap.getSource(sourceId)?.setData(getFeatureCollection());
+    bindInteractions();
+  });
 }
 
 function showPopup(event) {
@@ -367,6 +372,8 @@ function detachMap() {
   if (!boundMap) return;
   cancelLoad();
   window.clearTimeout(styleTimer);
+  if (syncFrame !== null) cancelAnimationFrame(syncFrame);
+  syncFrame = null;
   boundMap.off('style.load', handleStyleLoad);
   boundMap.off('moveend', handleMoveEnd);
   boundMap.off('movestart', handleMoveStart);

@@ -4,7 +4,6 @@ import { getWeatherByCity } from './amapAPI';
 import { getWeather as getTianWeather, getAQILevel } from './tianapi';
 import { getLiveAirQuality } from './airQuality';
 import { callExternalCityTool } from './cityConnectorService';
-import districtData from '../../mock/Wuhan_districts.json';
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 
@@ -94,7 +93,8 @@ export function queryTrafficRestriction() {
 }
 
 /** 查询各区拥堵指数：来自本地样例图层，不冒充实时数据 */
-export function queryTrafficCondition() {
+export async function queryTrafficCondition() {
+  const { default: districtData } = await import('../../mock/Wuhan_districts.json');
   const features = Array.isArray(districtData?.features) ? districtData.features : [];
   if (!features.length) throw new Error('路况数据尚未加载');
   const levelOf = index => {

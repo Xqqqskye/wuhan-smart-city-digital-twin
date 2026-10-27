@@ -1,13 +1,15 @@
 <script setup>
 import LayerControl from './LayerControl.vue';
-defineProps({ mapStyle: { type: String, default: 'standard' }, enable3D: { type: Boolean, default: true } });
+import AppIcon from './AppIcon.vue';
+defineProps({ mapStyle: { type: String, default: 'standard' }, enable3D: { type: Boolean, default: true }, performanceMode: { type: Boolean, default: true } });
 
-const emit = defineEmits(['change-map-style','toggle-3d']);
+const emit = defineEmits(['change-map-style','toggle-3d','toggle-performance']);
 </script>
 
 <template>
   <nav class="top-buttons" aria-label="城市服务">
-    <LayerControl :selected-style="mapStyle" :enable3-d="enable3D" @change-map-style="emit('change-map-style',$event)" @toggle-3d="emit('toggle-3d',$event)" />
+    <button class="performance-toggle" :class="{ enabled: performanceMode }" :aria-pressed="performanceMode" :title="performanceMode ? '流畅模式：关闭三维模型和阴影。点击切换精细模式' : '精细模式：倾斜街区视角可显示三维建筑。点击切换流畅模式'" @click="emit('toggle-performance')"><AppIcon name="bolt" :size="16" /><span>{{ performanceMode ? '流畅模式' : '精细模式' }}</span></button>
+    <LayerControl :selected-style="mapStyle" :enable3-d="enable3D && !performanceMode" @change-map-style="emit('change-map-style',$event)" @toggle-3d="emit('toggle-3d',$event)" />
   </nav>
 </template>
 
