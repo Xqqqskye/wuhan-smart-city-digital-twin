@@ -245,10 +245,11 @@ function currentBounds() {
 
 function viewportLimit() {
   const zoom = Number(boundMap?.getZoom?.() || 11);
-  if (zoom < 11.5) return 100;
-  if (zoom < 13) return 150;
-  if (zoom < 15) return 250;
-  return 400;
+  // 设施点优先保证交互流畅；放大后再逐级增加密度。
+  if (zoom < 11.5) return 60;
+  if (zoom < 13) return 90;
+  if (zoom < 15) return 120;
+  return 200;
 }
 
 function viewportCovered(bounds) {

@@ -252,12 +252,14 @@ const changeMapStyle = () => {
 let isRotating = false;//添加一个标志来跟踪是否正在自转
 let currentCenter = { lng: 100.3, lat: 30.5 }; // 指定起始点
 let rotationHandler = null;
+let rotationTimer = null;
+let rotationEndHandler = null;
 const threeDRetryTimers = [];
 
 // 启动地球自转
 const startRotation = () => {
   // 如果已经在自转或地图未初始化，则不重复启动
-  if (isRotating || !map.value) return;
+  if (isRotating || !map.value || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
 
   isRotating = true;
 
@@ -269,30 +271,39 @@ const startRotation = () => {
     if (!isRotating || !map.value) return;
 
     // 基于当前中心向东平移
-    currentCenter.lng += 5;
+    currentCenter.lng += 2.5;
     if (currentCenter.lng > 180) currentCenter.lng -= 360;
 
     map.value.easeTo({
       center: currentCenter,
-      duration: 1000,
+      duration: 1200,
       easing: (t) => t
     });
   };
 
-  // 启动自转
-  rotationHandler();
+  // 留出短暂空闲时间，避免地球视图持续满负载渲染。
+  rotationTimer = window.setTimeout(rotationHandler, 1200);
 
   // 监听每次动画结束后继续旋转
-  map.value.on('moveend', rotationHandler);
+  rotationEndHandler = () => {
+    if (!isRotating) return;
+    window.clearTimeout(rotationTimer);
+    rotationTimer = window.setTimeout(rotationHandler, 1600);
+  };
+  map.value.on('moveend', rotationEndHandler);
 };
 
 // 停止地球自转
 const stopRotation = () => {
   isRotating = false;
-  if (map.value && rotationHandler) {
-    map.value.off('moveend', rotationHandler);
+  window.clearTimeout(rotationTimer);
+  rotationTimer = null;
+  if (map.value && rotationEndHandler) {
+    map.value.off('moveend', rotationEndHandler);
+    map.value.stop();
   }
   rotationHandler = null;
+  rotationEndHandler = null;
 };
 
 const handleVisibilityChange = () => {
@@ -315,16 +326,19 @@ const flyToWuhan = () => {
   
   // 确保map已初始化
   if (!map.value) return;
+
+  // 城市交互使用平面投影，显著减少高倾角 globe 的实时重投影开销。
+  map.value.setProjection?.('mercator');
   
   emit('city-changed', selectedCity.value);
 
   // 飞行到武汉
   map.value.flyTo({
     center: [114.29703, 30.547081],
-    zoom: 16.1,
-    pitch: props.enable3D ? 60 : 0,
+    zoom: 14.8,
+    pitch: props.enable3D ? 52 : 0,
     bearing: -18,
-    duration: 1800,
+    duration: 1200,
     essential: true
   });
   
@@ -339,6 +353,8 @@ const flyToCity = () => {
   
   // 确保map已初始化
   if (!map.value) return;
+
+  map.value.setProjection?.('mercator');
   
   // 更新状态为城市视图
   isInCityView.value = true;
@@ -347,10 +363,10 @@ const flyToCity = () => {
   
   map.value.flyTo({
     center: [coords.lng, coords.lat],
-    zoom: 15.45,
-    pitch: props.enable3D ? 60 : 0,
+    zoom: 14.6,
+    pitch: props.enable3D ? 52 : 0,
     bearing: -24,
-    duration: 1800,
+    duration: 1200,
     essential: true
   });
   
@@ -366,6 +382,7 @@ const backToGlobe = () => {
   // 确保map已初始化
   if (!map.value) return;
   map.value.stop();
+  map.value.setProjection?.('globe');
   
   // 飞回地球视角
   map.value.once('moveend', () => {
@@ -380,7 +397,7 @@ const backToGlobe = () => {
     zoom: 2,
     pitch: 0,
     bearing: 0,
-    duration: 1800,
+    duration: 1200,
     essential: true
   });
 };
@@ -392,7 +409,7 @@ const flyTo = (viewConfig) => {
     zoom: viewConfig.zoom ?? 11,
     pitch: viewConfig.pitch ?? 60,
     bearing: viewConfig.bearing ?? 0,
-    duration: 1100
+    duration: 750
   });
 };
 
@@ -408,6 +425,7 @@ const ensureCityMode = () => {
   isInCityView.value = true;
   stopRotation();
   map.value?.stop();
+  map.value?.setProjection?.('mercator');
   emit('city-changed', selectedCity.value);
 };
 
@@ -514,7 +532,7 @@ const handleSearch = (location) => {
       zoom: 16.2,
       pitch: props.enable3D ? 62 : 0,
       bearing: 0,
-      duration: 1100
+      duration: 800
     });
     
     // 可选：添加一个标记
@@ -555,6 +573,9 @@ onMounted(() => {
       pitch: 0,
       bearing: 0,
       projection: 'globe',
+      renderWorldCopies: false,
+      maxTileCacheSize: 256,
+      collectResourceTiming: false,
       attributionControl: false,
       antialias: false,
       fadeDuration: 0,
