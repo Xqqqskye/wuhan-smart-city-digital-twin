@@ -441,9 +441,18 @@ async function focusPlace(query) {
 }
 
 async function searchPlacesForAgent(query, near = '') {
-  const keyword = [String(query || '').trim(), String(near || '').trim()].filter(Boolean).join(' ');
-  if (!keyword) throw new Error('请提供地点搜索关键词');
-  const results = await searchPOI(keyword, '武汉市');
+  const queryText = String(query || '').trim();
+  const nearText = String(near || '').trim();
+  if (!queryText) throw new Error('请提供地点搜索关键词');
+  const keyword = [queryText, nearText].filter(Boolean).join(' ');
+  const searchVariants = nearText
+    ? [`${nearText}附近的${queryText}`, keyword, queryText]
+    : [queryText];
+  let results = [];
+  for (const variant of searchVariants) {
+    results = await searchPOI(variant, '武汉市');
+    if (results.length) break;
+  }
   if (!results.length) throw new Error(`未找到“${keyword}”相关地点`);
   return {
     message: `已找到 ${results.length} 个相关地点`,

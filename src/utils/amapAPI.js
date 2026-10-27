@@ -204,7 +204,8 @@ export const searchPOI = async (keyword, city = '全国') => {
     const semanticKeyword = nearbyMatch
       ? `${nearbyMatch[2].replace(/充电桩/gu, '充电站').trim()} ${nearbyMatch[1].trim()}`
       : cleanedKeyword;
-    const variants = [...new Set([semanticKeyword, cleanedKeyword])].filter(Boolean).slice(0, 2);
+    const firstTerm = cleanedKeyword.split(/\s+/u)[0];
+    const variants = [...new Set([semanticKeyword, cleanedKeyword, firstTerm])].filter(Boolean).slice(0, 3);
     for (const variant of variants) {
       const parameters = new URLSearchParams({
         keywords: variant, city, citylimit: 'true', offset: '20', page: '1', key: amapKey, extensions: 'all'

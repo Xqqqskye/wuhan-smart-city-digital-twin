@@ -137,14 +137,34 @@ async function checkStatus() {
 }
 
 async function postQwen(payload) {
-  const response = await fetch('/api/qwen', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '助手暂不可用');
-  return data;
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 45 * 1000);
+    try {
+      const response = await fetch('/api/qwen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      const raw = await response.text();
+      let data = {};
+      try { data = JSON.parse(raw || '{}'); } catch { data = { error: raw || '助手返回格式无效' }; }
+      if (!response.ok) throw new Error(data.error || '助手暂不可用');
+      return data;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0 && (error?.name === 'AbortError' || /fetch|network/i.test(error?.message || ''))) {
+        continue;
+      }
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+  if (lastError?.name === 'AbortError') throw new Error('智能体响应超时，请稍后重试');
+  if (/fetch|network/i.test(lastError?.message || '')) throw new Error('智能体服务连接失败，请确认本地服务仍在运行');
+  throw lastError || new Error('助手暂不可用');
 }
 
 const historyMessages = () => messages.value

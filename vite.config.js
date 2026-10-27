@@ -201,6 +201,16 @@ function qwenProxy(env) {
     .split(',').map(value => value.trim()).filter(Boolean).slice(0, 25)
   const searchCache = new Map()
 
+  const fetchWithTimeout = async (url, options, timeoutMs = 30000) => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      return await fetch(url, { ...options, signal: controller.signal })
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
   const sendJson = (res, status, body) => {
     res.statusCode = status
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -258,7 +268,7 @@ function qwenProxy(env) {
     let lastNetworkError
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        upstream = await fetch(`${nativeApiBase}/services/aigc/text-generation/generation`, requestOptions)
+        upstream = await fetchWithTimeout(`${nativeApiBase}/services/aigc/text-generation/generation`, requestOptions, 30000)
         break
       } catch (error) {
         lastNetworkError = error
@@ -352,7 +362,7 @@ function qwenProxy(env) {
         })
       }
 
-      const upstream = await fetch(`${apiBase}/chat/completions`, {
+      const upstream = await fetchWithTimeout(`${apiBase}/chat/completions`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -366,7 +376,7 @@ function qwenProxy(env) {
           response_format: { type: 'json_object' },
           ...(env.QWEN_ENABLE_SEARCH === 'true' ? { enable_search: true } : {})
         })
-      })
+      }, 30000)
       const data = await upstream.json()
       if (!upstream.ok) {
         return sendJson(res, 502, { error: data?.error?.message || 'Qwen 服务暂不可用' })
