@@ -5,8 +5,12 @@ export const amapKey = import.meta.env.VITE_AMAP_KEY || '';
 const PI = Math.PI;
 const AXIS = 6378245.0;
 const OFFSET_EE = 0.006693421622965943;
-let poiRequestQueue = Promise.resolve();
+const poiRequestQueue = [];
+let poiRequestActive = false;
+let poiRequestSequence = 0;
 let lastPoiRequestAt = 0;
+const poiSearchCache = new Map();
+const POI_CACHE_TTL = 45 * 1000;
 
 function transformLat(x, y) {
   let result = -100 + 2 * x + 3 * y + .2 * y * y + .1 * x * y + .2 * Math.sqrt(Math.abs(x));
@@ -136,34 +140,88 @@ function normaliseAmapPoi(poi) {
   };
 }
 
-async function requestAmapPoi(url) {
-  if (!amapKey) throw new Error('高德 Web 服务 Key 未配置');
-  let releaseQueue;
-  const previousRequest = poiRequestQueue;
-  poiRequestQueue = new Promise(resolve => { releaseQueue = resolve; });
-  await previousRequest;
-  try {
-    // 免费 Key 的地点检索 QPS 较低；统一串行并留出间隔，避免设施图层与搜索框互相抢占配额。
-    const waitTime = Math.max(0, 600 - (Date.now() - lastPoiRequestAt));
-    if (waitTime) await new Promise(resolve => window.setTimeout(resolve, waitTime));
-    const response = await fetch(url);
-    const data = await response.json();
-    lastPoiRequestAt = Date.now();
-    if (!response.ok || data.status !== '1') throw new Error(data.info || '高德地点检索失败');
-    return data;
-  } finally {
-    releaseQueue();
-  }
+function runPoiRequestQueue() {
+  if (poiRequestActive || !poiRequestQueue.length) return;
+  poiRequestActive = true;
+  const request = poiRequestQueue.shift();
+
+  (async () => {
+    try {
+      if (!request.shouldContinue()) throw Object.assign(new Error('地点检索已取消'), { name: 'AbortError' });
+      // 免费 Key 的地点检索 QPS 较低；保持串行，但让用户主动搜索优先于后台设施分页。
+      const waitTime = Math.max(0, 420 - (Date.now() - lastPoiRequestAt));
+      if (waitTime) await new Promise(resolve => window.setTimeout(resolve, waitTime));
+      if (!request.shouldContinue()) throw Object.assign(new Error('地点检索已取消'), { name: 'AbortError' });
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), request.timeoutMs);
+      let response;
+      try {
+        response = await fetch(request.url, { signal: controller.signal });
+      } catch (error) {
+        if (error?.name === 'AbortError' && request.shouldContinue()) {
+          throw new Error('高德地点检索超时，请检查网络或 API Key 配置');
+        }
+        throw error;
+      } finally {
+        window.clearTimeout(timeout);
+      }
+      const data = await response.json();
+      lastPoiRequestAt = Date.now();
+      if (!response.ok || data.status !== '1') throw new Error(data.info || '高德地点检索失败');
+      request.resolve(data);
+    } catch (error) {
+      request.reject(error);
+    } finally {
+      poiRequestActive = false;
+      runPoiRequestQueue();
+    }
+  })();
+}
+
+function requestAmapPoi(url, options = {}) {
+  if (!amapKey) return Promise.reject(new Error('高德 Web 服务 Key 未配置'));
+  const priority = Number(options.priority) || 0;
+  const timeoutMs = Math.max(3000, Number(options.timeoutMs) || 8000);
+  const shouldContinue = typeof options.shouldContinue === 'function' ? options.shouldContinue : () => true;
+  return new Promise((resolve, reject) => {
+    poiRequestQueue.push({ url, priority, timeoutMs, sequence: poiRequestSequence++, shouldContinue, resolve, reject });
+    poiRequestQueue.sort((left, right) => right.priority - left.priority || left.sequence - right.sequence);
+    runPoiRequestQueue();
+  });
 }
 
 // 高德地图关键词搜索 API
 export const searchPOI = async (keyword, city = '全国') => {
   try {
-    const parameters = new URLSearchParams({
-      keywords: keyword, city, citylimit: 'true', offset: '20', page: '1', key: amapKey, extensions: 'all'
-    });
-    const data = await requestAmapPoi(`https://restapi.amap.com/v3/place/text?${parameters}`);
-    return (data.pois || []).map(normaliseAmapPoi).filter(Boolean);
+    const rawKeyword = String(keyword || '').trim();
+    if (!rawKeyword) return [];
+    const cacheKey = `${city}:${rawKeyword}`;
+    const cached = poiSearchCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < POI_CACHE_TTL) return cached.items;
+
+    const cleanedKeyword = rawKeyword.replace(/^(搜索|查找|查询|帮我找)\s*/u, '');
+    const nearbyMatch = cleanedKeyword.match(/^(.+?)(?:附近|周边|旁边)(?:的)?(.+)$/u);
+    const semanticKeyword = nearbyMatch
+      ? `${nearbyMatch[2].replace(/充电桩/gu, '充电站').trim()} ${nearbyMatch[1].trim()}`
+      : cleanedKeyword;
+    const variants = [...new Set([semanticKeyword, cleanedKeyword])].filter(Boolean).slice(0, 2);
+    for (const variant of variants) {
+      const parameters = new URLSearchParams({
+        keywords: variant, city, citylimit: 'true', offset: '20', page: '1', key: amapKey, extensions: 'all'
+      });
+      const data = await requestAmapPoi(`https://restapi.amap.com/v3/place/text?${parameters}`, {
+        priority: 10,
+        timeoutMs: 7000
+      });
+      const items = (data.pois || []).map(normaliseAmapPoi).filter(Boolean);
+      if (items.length) {
+        poiSearchCache.set(cacheKey, { at: Date.now(), items });
+        if (poiSearchCache.size > 80) poiSearchCache.delete(poiSearchCache.keys().next().value);
+        return items;
+      }
+    }
+    poiSearchCache.set(cacheKey, { at: Date.now(), items: [] });
+    return [];
   } catch (error) {
     console.error('调用高德地图搜索API失败:', error);
     return [];
@@ -204,7 +262,12 @@ export async function searchPOIsInBounds(
     return `https://restapi.amap.com/v3/place/polygon?${parameters}`;
   };
 
-  const firstPage = await requestAmapPoi(makeUrl(1));
+  const requestOptions = {
+    priority: Number(options.priority) || 0,
+    timeoutMs: Number(options.timeoutMs) || 10000,
+    shouldContinue
+  };
+  const firstPage = await requestAmapPoi(makeUrl(1), requestOptions);
   const reportedTotal = Number(firstPage.count || 0);
   const retrievableTotal = Math.min(reportedTotal, maxItems);
   const totalPages = Math.max(1, Math.ceil(retrievableTotal / 25));
@@ -214,7 +277,7 @@ export async function searchPOIsInBounds(
   // 区域检索在免费 Key 下存在 QPS 限制，顺序请求比并发请求更稳定。
   for (let page = 2; page <= totalPages; page += 1) {
     if (!shouldContinue()) break;
-    const data = await requestAmapPoi(makeUrl(page));
+    const data = await requestAmapPoi(makeUrl(page), requestOptions);
     allPois.push(...(data.pois || []).slice(0, maxItems - allPois.length));
     onProgress({ loaded: allPois.length, total: retrievableTotal, available: reportedTotal, capped: reportedTotal > maxItems });
   }
