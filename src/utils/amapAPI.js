@@ -1,6 +1,7 @@
 // 高德地图API工具
 // 使用原有的高德地图API密钥
 export const amapKey = import.meta.env.VITE_AMAP_KEY || '';
+const AMAP_BASE_URL = '/api/amap';
 
 const PI = Math.PI;
 const AXIS = 6378245.0;
@@ -84,7 +85,7 @@ export async function getAmapRoute(mode, origin, destination, options = {}) {
     parameters.set('strategy', '0');
   }
 
-  const response = await fetch(`https://restapi.amap.com/v5/direction/${endpoint}?${parameters}`);
+  const response = await fetch(`${AMAP_BASE_URL}/v5/direction/${endpoint}?${parameters}`);
   const data = await response.json();
   if (!response.ok || data.status !== '1' || !data.route) {
     throw new Error(data.info || '高德路线规划失败');
@@ -99,7 +100,7 @@ export async function getAmapRoute(mode, origin, destination, options = {}) {
  */
 export const getWeatherByCity = async (city) => {
   try {
-    const url = `https://restapi.amap.com/v3/weather/weatherInfo?key=${amapKey}&city=${encodeURIComponent(city)}&extensions=all`;
+    const url = `${AMAP_BASE_URL}/v3/weather/weatherInfo?key=${amapKey}&city=${encodeURIComponent(city)}&extensions=all`;
     const response = await fetch(url);
     const data = await response.json();
     
@@ -210,7 +211,7 @@ export const searchPOI = async (keyword, city = '全国') => {
       const parameters = new URLSearchParams({
         keywords: variant, city, citylimit: 'true', offset: '20', page: '1', key: amapKey, extensions: 'all'
       });
-      const data = await requestAmapPoi(`https://restapi.amap.com/v3/place/text?${parameters}`, {
+      const data = await requestAmapPoi(`${AMAP_BASE_URL}/v3/place/text?${parameters}`, {
         priority: 10,
         timeoutMs: 7000
       });
@@ -260,7 +261,7 @@ export async function searchPOIsInBounds(
       key: amapKey,
       extensions: 'all'
     });
-    return `https://restapi.amap.com/v3/place/polygon?${parameters}`;
+    return `${AMAP_BASE_URL}/v3/place/polygon?${parameters}`;
   };
 
   const requestOptions = {
@@ -298,7 +299,7 @@ export async function searchPOIsInBounds(
 // 高德地图地理编码API (地址转坐标)
 export const geocode = async (address) => {
   try {
-    const url = `https://restapi.amap.com/v3/geocode/geo?address=${encodeURIComponent(address)}&key=${amapKey}`;
+    const url = `${AMAP_BASE_URL}/v3/geocode/geo?address=${encodeURIComponent(address)}&key=${amapKey}`;
     const response = await fetch(url);
     const data = await response.json();
     
@@ -325,7 +326,7 @@ export const geocode = async (address) => {
 // 高德地图逆地理编码API (坐标转地址)
 export const reverseGeocode = async (lng, lat) => {
   try {
-    const url = `https://restapi.amap.com/v3/geocode/regeo?location=${lng},${lat}&key=${amapKey}&extensions=all`;
+    const url = `${AMAP_BASE_URL}/v3/geocode/regeo?location=${lng},${lat}&key=${amapKey}&extensions=all`;
     const response = await fetch(url);
     const data = await response.json();
     
@@ -350,7 +351,7 @@ export const getDrivingRoute = async (origin, destination) => {
   try {
     const originStr = `${origin[0]},${origin[1]}`;
     const destinationStr = `${destination[0]},${destination[1]}`;
-    const url = `https://restapi.amap.com/v3/direction/driving?origin=${originStr}&destination=${destinationStr}&key=${amapKey}&extensions=all`;
+    const url = `${AMAP_BASE_URL}/v3/direction/driving?origin=${originStr}&destination=${destinationStr}&key=${amapKey}&extensions=all`;
     
     const response = await fetch(url);
     const data = await response.json();
@@ -374,7 +375,7 @@ export const getDrivingRoute = async (origin, destination) => {
 export const getCurrentLocationWeather = async () => {
   try {
     // 先使用高德IP定位获取当前城市
-    const ipUrl = `https://restapi.amap.com/v3/ip?key=${amapKey}`;
+    const ipUrl = `${AMAP_BASE_URL}/v3/ip?key=${amapKey}`;
     const ipResponse = await fetch(ipUrl);
     const ipData = await ipResponse.json();
     
