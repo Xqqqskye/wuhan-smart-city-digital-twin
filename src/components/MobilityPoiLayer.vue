@@ -18,7 +18,7 @@ const facilityConfig = {
   charging: { label: '充电站', keyword: '充电站', symbol: '⚡' }
 };
 
-const enabled = reactive({ parking: true, charging: true });
+const enabled = reactive({ parking: false, charging: false });
 const facilities = reactive({ parking: [], charging: [] });
 const loading = reactive({ parking: false, charging: false });
 const progress = reactive({ parking: null, charging: null });
@@ -90,7 +90,7 @@ function removeLayers() {
 }
 
 function ensureLayers() {
-  if (!boundMap || !props.active) return false;
+  if (!boundMap || !props.active || !Object.values(enabled).some(Boolean)) return false;
   if (!boundMap.getSource(sourceId) && !boundMap.isStyleLoaded()) return false;
   if (!boundMap.getSource(sourceId)) {
     boundMap.addSource(sourceId, {
@@ -167,7 +167,7 @@ function ensureLayers() {
 
 function syncMap() {
   if (!boundMap) return;
-  if (!props.active) {
+  if (!props.active || !Object.values(enabled).some(Boolean)) {
     removeLayers();
     popup?.remove();
     popup = null;
@@ -368,6 +368,10 @@ function handleStyleLoad() {
   styleTimer = window.setTimeout(() => { syncMap(); scheduleViewportLoad(); }, 80);
 }
 
+function restoreFacilityLayers() {
+  if (props.active && Object.values(enabled).some(Boolean) && !boundMap.getLayer(pointLayerId)) syncMap();
+}
+
 function detachMap() {
   if (!boundMap) return;
   cancelLoad();
@@ -375,6 +379,7 @@ function detachMap() {
   if (syncFrame !== null) cancelAnimationFrame(syncFrame);
   syncFrame = null;
   boundMap.off('style.load', handleStyleLoad);
+  boundMap.off('idle', restoreFacilityLayers);
   boundMap.off('moveend', handleMoveEnd);
   boundMap.off('movestart', handleMoveStart);
   unbindInteractions();
@@ -392,6 +397,7 @@ function attachMap(nextMap) {
   boundMap = nextMap;
   if (!boundMap) return;
   boundMap.on('style.load', handleStyleLoad);
+  boundMap.on('idle', restoreFacilityLayers);
   boundMap.on('moveend', handleMoveEnd);
   boundMap.on('movestart', handleMoveStart);
   syncMap();

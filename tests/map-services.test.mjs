@@ -1,11 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { fetchAmap, gcj02ToWgs84, getAmapRoute, searchPOI, searchPOIsInBounds, wgs84ToGcj02 } from '../src/utils/amapAPI.js';
-import { WUHAN_BOUNDS, overviewOptions } from '../src/utils/mapView.js';
+import { WUHAN_BOUNDS, WUHAN_CENTER, workspaceMapPadding } from '../src/utils/mapView.js';
 import { loadPerformanceMode, shouldRender3D } from '../src/utils/renderPreferences.js';
+import { recommendRoutes } from '../src/utils/tripPlanning.js';
 
 const reply = data => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
 const poi = { id: 'test-poi', name: '武汉大学测试充电站', location: '114.363,30.539' };
+
+test('最省钱优先按已知票价排序，费用缺失不会排成免费路线', () => {
+  const noFare = { mode: 'transit', duration: 900, meta: { fare: null } };
+  const fasterTransit = { mode: 'transit', duration: 1600, meta: { fare: 5 } };
+  const cheaperTransit = { mode: 'transit', duration: 2200, meta: { fare: 2 } };
+  const walking = { mode: 'walking', duration: 4500 };
+  assert.deepEqual(recommendRoutes([noFare, fasterTransit, cheaperTransit], 'cheapest'), [cheaperTransit, fasterTransit]);
+  assert.deepEqual(recommendRoutes([fasterTransit, walking, cheaperTransit], 'cheapest'), [walking, cheaperTransit]);
+});
 
 test('流畅模式默认开启，只有精细模式的倾斜街区视角渲染三维模型', () => {
   assert.equal(loadPerformanceMode(), true);
@@ -24,13 +35,22 @@ test('坐标转换往返误差小于两米', () => {
 });
 
 test('全市视角覆盖十三个行政区，窄屏不会产生负的可视区域', () => {
-  assert.ok(WUHAN_BOUNDS[0][0] < 114 && WUHAN_BOUNDS[1][0] > 115);
-  assert.ok(WUHAN_BOUNDS[0][1] < 30 && WUHAN_BOUNDS[1][1] > 31);
-  for (const [width, height] of [[390, 700], [1024, 600], [1920, 1080]]) {
-    const view = overviewOptions(width, height);
-    assert.ok(view.padding.left + view.padding.right < width);
-    assert.ok(view.padding.top + view.padding.bottom < height);
-    assert.equal(view.pitch, 0);
+  const { features } = JSON.parse(readFileSync(new URL('../mock/Wuhan_districts.json', import.meta.url)));
+  assert.equal(features.length, 13);
+  for (const { geometry } of features) {
+    const points = geometry.coordinates.flat(geometry.type === 'MultiPolygon' ? 2 : 1);
+    assert.ok(points.every(([lng, lat]) => lng >= WUHAN_BOUNDS[0][0] && lng <= WUHAN_BOUNDS[1][0]
+      && lat >= WUHAN_BOUNDS[0][1] && lat <= WUHAN_BOUNDS[1][1]));
+  }
+  assert.deepEqual(WUHAN_CENTER, [114.3923295, 30.665196]);
+  for (const [width, height] of [[390, 320], [900, 400], [901, 600], [1280, 760], [1920, 1080]]) {
+    const { left, right, top, bottom } = workspaceMapPadding(width, height);
+    assert.ok(left + right < width);
+    assert.ok(top + bottom < height);
+    if (width > 900) {
+      assert.ok(left >= (width <= 1150 ? 308 : 334));
+      assert.ok(right >= Math.min(420, Math.max(300, width * .32)) + 20);
+    }
   }
 });
 

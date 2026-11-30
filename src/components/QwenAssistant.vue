@@ -15,12 +15,13 @@ const props = defineProps({
   actionExecutor: { type: Function, default: null },
   queryExecutor: { type: Function, default: null }
 });
-const collapsed = ref(globalThis.matchMedia?.('(max-width: 900px)').matches ?? false);
+const emit = defineEmits(['message-sent']);
 const configured = ref(false);
 const searchConfigured = ref(false);
 const statusChecked = ref(false);
 const model = ref('qwen-plus');
 const input = ref('');
+const composerInput = ref(null);
 const sending = ref(false);
 const messageList = ref(null);
 const memory = ref(loadAgentMemory());
@@ -49,10 +50,10 @@ const hasConversation = computed(() => messages.value.some(message => message.ro
 if (restoredMessages.length !== memory.value.messages.length) {
   memory.value = saveAgentMemory({ ...memory.value, messages: restoredMessages });
 }
-const suggestions = ['从黄鹤楼去武汉大学附近充电桩', '武汉现在有什么热点', '从黄鹤楼公交到武汉大学', '今天限行吗'];
+const suggestions = ['从黄鹤楼去武汉站，坐公交地铁，尽量少走路', '武汉现在有什么热点', '从黄鹤楼去武汉大学附近充电桩', '今天限行吗'];
 const starterCards = [
-  { icon: 'bolt', title: '找桩，并带我过去', description: '搜索附近充电站 · 自动规划路线', prompt: suggestions[0] },
-  { icon: 'bus', title: '安排一段城市出行', description: '公交地铁换乘 · 多方式路线', prompt: suggestions[2] },
+  { icon: 'bus', title: '从黄鹤楼去武汉站', description: '公交地铁，尽量少走路', prompt: suggestions[0] },
+  { icon: 'bolt', title: '找充电站并规划路线', description: '查找武汉大学附近的充电站', prompt: suggestions[2] },
   { icon: 'globe', title: '看看城市正在发生什么', description: '联网检索 · 查看公开信息来源', prompt: suggestions[1] },
   { icon: 'route', title: '今天出门怎么走', description: '查询限行 · 辅助出行决策', prompt: suggestions[3] }
 ];
@@ -63,7 +64,6 @@ const connectorStatus = ref({ mcpConfigured: false, tools: [], builtIn: [] });
 const syncState = ref('仅保存在当前浏览器');
 
 // —— 主动巡检状态 ——
-const unread = ref(0);
 const lastCheckAt = ref(null);
 let monitor = null;
 let persistenceTimer = null;
@@ -74,7 +74,7 @@ const pendingRequests = new Set();
 const actionName = action => action?.label || ({
   enter_city: '进入武汉', show_globe: '返回地球', fly_to: '定位地点',
   set_map_style: '切换底图', toggle_3d: '调整三维建筑', set_view: '切换视角',
-  show_facilities: '加载出行设施', navigate: '规划路线', open_tool: '打开地图工具', clear_route: '清除路线',
+  show_facilities: '加载出行设施', navigate: '规划路线', plan_trip: '生成出行方案', open_tool: '打开地图工具', clear_route: '清除路线',
   search_place: '搜索地点', update_memory: '更新用户记忆', call_external_tool: '调用城市服务',
   query_weather: '查询天气', query_air_quality: '查询空气质量', query_restriction: '查询限行规则',
   query_traffic: '读取路况图层', query_news: '查询热点新闻', query_city_web: '搜索城市网络情报'
@@ -200,6 +200,20 @@ function scrollToBottom() {
   if (list) list.scrollTo({ top: hasConversation.value ? list.scrollHeight : 0, behavior: 'auto' });
 }
 
+async function preparePrompt(prompt) {
+  if (!input.value.trim()) input.value = prompt;
+  await nextTick();
+  composerInput.value?.focus({ preventScroll: true });
+}
+
+defineExpose({ preparePrompt });
+
+function handleComposerEnter(event) {
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  void send();
+}
+
 function collectSources(results = []) {
   const seen = new Set();
   return results.flatMap(result => Array.isArray(result?.data?.sources) ? result.data.sources : [])
@@ -217,6 +231,7 @@ async function send(preset = '') {
   input.value = '';
   messages.value.push({ role: 'user', content });
   sending.value = true;
+  emit('message-sent');
   await nextTick();
   scrollToBottom();
   try {
@@ -283,8 +298,6 @@ function pushProactiveEvent(event) {
     content: text,
     ts: event.ts
   });
-  if (collapsed.value) unread.value += 1;
-  else scrollToBottom();
   lastCheckAt.value = event.ts;
 }
 
@@ -382,13 +395,6 @@ watch(() => memory.value.profile, () => {
   scheduleCloudSave();
 }, { deep: true });
 
-watch(collapsed, isCollapsed => {
-  if (!isCollapsed) {
-    unread.value = 0;
-    nextTick(scrollToBottom);
-  }
-});
-
 watch(() => props.cityMode, active => {
   if (active) monitor?.start();
   else monitor?.stop();
@@ -419,22 +425,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="agent-panel" :class="{ collapsed }" aria-label="武汉城市智能体">
-    <header @click="collapsed = !collapsed">
+  <section class="agent-panel" aria-label="武汉城市智能体">
+    <header>
       <div class="agent-logo"><AppIcon name="spark" :size="21" /></div>
       <div class="header-title">
-        <small>AI CITY AGENT</small>
-        <strong>城市智能体 <em>Qwen</em></strong>
+        <h1>武汉城市智能体</h1>
+        <small>规划行程、比价、查沿途消息</small>
       </div>
       <span class="monitor-state" :class="{ online: lastCheckAt }">
         <i></i>{{ lastCheckAt ? `巡检 ${formatCheckTime(lastCheckAt)}` : '待首次巡检' }}
-        <b v-if="unread">{{ unread }}</b>
       </span>
-      <button v-if="!collapsed" class="profile-toggle" :class="{ active: profileOpen }" aria-label="用户画像与记忆" title="用户画像与记忆" @click.stop="profileOpen = !profileOpen"><AppIcon name="settings" :size="17" /></button>
-      <button :aria-label="collapsed ? '展开智能体面板' : '收起智能体面板'" @click.stop="collapsed = !collapsed"><AppIcon :name="collapsed ? 'plus' : 'minus'" :size="17" /></button>
+      <button class="profile-toggle" :class="{ active: profileOpen }" :aria-expanded="profileOpen" aria-label="用户画像与记忆" title="用户画像与记忆" @click="profileOpen = !profileOpen"><AppIcon name="settings" :size="17" /></button>
     </header>
 
-    <div v-if="!collapsed" class="content">
+    <div class="content">
       <section v-if="profileOpen" class="profile-editor" aria-label="用户画像与长时记忆">
         <div class="profile-heading"><div><small>LONG-TERM MEMORY</small><strong>我的城市档案</strong></div><span>自动保存</span></div>
         <div class="profile-grid">
@@ -456,14 +460,11 @@ onBeforeUnmount(() => {
         <div class="profile-actions"><span>对话时画像会作为上下文发送给 Qwen</span><button @click="clearHistory">清空对话</button></div>
       </section>
 
-      <div ref="messageList" class="messages" role="log" aria-label="智能体对话">
+      <div ref="messageList" class="messages">
+        <div role="log" aria-label="出行对话">
         <div v-if="!hasConversation" class="agent-welcome">
-          <span class="welcome-symbol"><AppIcon name="spark" :size="32" /></span>
-          <small>YOUR CITY COPILOT</small>
-          <h2>一句话，<br>连接这座城。</h2>
-          <p>从寻找目的地，到规划下一程。<br>把你的城市任务交给我。</p>
+          <p>告诉我从哪里出发、要去哪里，想更快还是少走路。</p>
           <div class="starter-cards"><button v-for="card in starterCards" :key="card.title" :disabled="sending" @click="send(card.prompt)"><span class="starter-icon"><AppIcon :name="card.icon" :size="18" /></span><span><b>{{ card.title }}</b><small>{{ card.description }}</small></span><AppIcon name="arrow" :size="14" /></button></div>
-          <div class="agent-capabilities"><span>多步任务</span><i>·</i><span>地点记忆</span><i>·</i><span>地图联动</span></div>
         </div>
         <div v-for="(message,index) in (hasConversation ? visibleMessages : [])" :key="`${messages.length - visibleMessages.length + index}-${message.ts || ''}`" class="message" :class="[message.role,{ error:message.error, proactive:message.proactive }]">
           <span class="avatar">{{ message.proactive ? '⚡' : (message.role === 'assistant' ? 'Q' : '你') }}</span>
@@ -488,11 +489,12 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="sending" class="message assistant"><span class="avatar">Q</span><p class="thinking"><i></i><i></i><i></i></p></div>
         <div v-if="statusChecked && !configured" class="setup-note">AI 对话接口待配置：请在 <b>.env.local</b> 中补充 <b>DASHSCOPE_API_KEY</b>。主动巡检不依赖该密钥，仍会推送城市情报。</div>
+          <slot name="trip" />
+        </div>
       </div>
 
-      <div v-if="hasConversation" class="suggestions"><button v-for="item in suggestions" :key="item" :disabled="sending" @click="send(item)">{{ item }}</button></div>
       <div class="composer">
-        <textarea v-model="input" rows="2" aria-label="城市智能体指令" placeholder="想去哪里？有什么城市任务？" @keydown.enter.exact.prevent="send()"></textarea>
+        <textarea ref="composerInput" v-model="input" rows="2" aria-label="向城市智能体提问" placeholder="例如，武汉大学到黄鹤楼最经济的路线" @keydown.enter.exact="handleComposerEnter"></textarea>
         <button :disabled="!input.trim() || sending" aria-label="发送消息" @click="send()">↑</button>
       </div>
       <footer>

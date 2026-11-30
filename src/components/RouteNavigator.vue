@@ -2,11 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import mapboxgl from 'mapbox-gl';
 import { gcj02ToWgs84, getAmapRoute, searchPOI, wgs84ToGcj02 } from '@/utils/amapAPI';
+import { parseRoutePrice, routePriceLabel } from '@/utils/tripPlanning';
 
 const props = defineProps({
   map: { type: Object, default: null },
   active: { type: Boolean, default: true }
 });
+const emit = defineEmits(['trip-replaced']);
 
 const profiles = [
   { id: 'driving', label: '驾车', icon: '↗' },
@@ -46,6 +48,7 @@ let blurTimer = null;
 let styleTimer = null;
 let searchRequestId = 0;
 let routeRequestId = 0;
+let assistantTripActive = false;
 
 const routeSourceId = 'smart-navigation-routes';
 const routeLayerIds = ['smart-navigation-routes-alt', 'smart-navigation-routes-main'];
@@ -70,7 +73,11 @@ function setSuggestions(type, value) {
   else destinationSuggestions.value = value;
 }
 
-function clearRouteResults() {
+function clearRouteResults(notifyTrip = true) {
+  if (assistantTripActive) {
+    assistantTripActive = false;
+    if (notifyTrip) emit('trip-replaced');
+  }
   routeRequestId += 1;
   abortController?.abort();
   abortController = null;
@@ -264,7 +271,7 @@ function parseRoadRoutes(route, mode) {
       steps,
       meta: {
         trafficLights: Number(cost.traffic_lights || 0),
-        tolls: Number(cost.tolls || 0),
+        tolls: parseRoutePrice(cost.tolls),
         tollDistance: Number(cost.toll_distance || 0),
         restricted: String(path.restriction || '0') === '1'
       }
@@ -275,10 +282,13 @@ function parseRoadRoutes(route, mode) {
 function parseTransitRoutes(route) {
   return (route.transits || []).map((transit, index) => {
     const steps = [];
+    let boardings = 0;
+    let walkingDistance = 0;
     const coordinates = [];
     for (const segment of transit.segments || []) {
       const walking = segment.walking;
       if (walking && Number(walking.distance || 0) > 0) {
+        walkingDistance += Number(walking.distance);
         const walkingCoordinates = (walking.steps || []).flatMap(step => parseAmapPolyline(step.polyline));
         coordinates.push(...walkingCoordinates);
         steps.push({
@@ -289,6 +299,7 @@ function parseTransitRoutes(route) {
       }
       const busline = segment.bus?.buslines?.[0];
       if (busline) {
+        boardings += 1;
         coordinates.push(...parseAmapPolyline(busline.polyline));
         const departure = busline.departure_stop?.name || '上车站';
         const arrival = busline.arrival_stop?.name || '下车站';
@@ -303,6 +314,7 @@ function parseTransitRoutes(route) {
       }
       const railway = segment.railway;
       if (railway?.name) {
+        boardings += 1;
         coordinates.push(...parseAmapPolyline(railway.polyline));
         steps.push({
           instruction: `在${railway.departure_stop?.name || '起点站'}乘坐${railway.name}`,
@@ -318,8 +330,9 @@ function parseTransitRoutes(route) {
       geometry: { type: 'LineString', coordinates },
       steps,
       meta: {
-        fare: Number(transit.cost?.transit_fee || 0),
-        walkingDistance: Number(transit.walking_distance || 0)
+        fare: parseRoutePrice(transit.cost?.transit_fee ?? transit.transit_fee),
+        walkingDistance: Number(transit.walking_distance || walkingDistance),
+        transfers: Math.max(0, boardings - 1)
       }
     };
   }).filter(routeItem => routeItem.geometry.coordinates.length > 1);
@@ -465,11 +478,8 @@ function fitSelectedRoute() {
     (box, coordinate) => box.extend(coordinate),
     new mapboxgl.LngLatBounds(coordinates[0], coordinates[0])
   );
-  const { clientWidth: width, clientHeight: height } = boundMap.getContainer();
-  const wide = width >= 1000;
   boundMap.fitBounds(bounds, {
-    padding: { top: Math.min(90, height * .15), right: wide ? 370 : 24, bottom: 50, left: wide ? 310 : 24 },
-    pitch: 0, duration: 650, maxZoom: 16
+    pitch: 0, bearing: 0, duration: 650, maxZoom: 16
   });
 }
 
@@ -484,6 +494,7 @@ async function requestRoute() {
     error.value = '请输入起点和终点';
     return { ok: false, message: error.value };
   }
+  if (assistantTripActive) clearRouteResults();
   abortController?.abort();
   abortController = new AbortController();
   const signal = abortController.signal;
@@ -501,6 +512,9 @@ async function requestRoute() {
       resolveWaypoint('destination', requestId, signal)
     ]);
     if (requestId !== routeRequestId || signal.aborted) return;
+    if (originAmap.value.join(',') === destinationAmap.value.join(',')) {
+      throw new Error('起点和终点是同一个地点，请重新选择');
+    }
     const route = await getAmapRoute(profile.value, originAmap.value, destinationAmap.value, { waypoints: waypointAmap.value, signal });
     if (requestId !== routeRequestId) return;
     routes.value = profile.value === 'transit'
@@ -533,6 +547,63 @@ async function requestRoute() {
   } finally {
     if (requestId === routeRequestId) loading.value = false;
   }
+}
+
+async function compareTrip({ origin: originName, destination: destinationName, modes, preference, departureDate, departureTime }, signal) {
+  async function findPlace(name, label) {
+    const places = await searchPOI(name, '武汉市', { signal });
+    const place = places.find(item => item.location?.length === 2);
+    if (!place) throw new Error(`未找到${label}“${name}”，请试试完整名称或地铁站名`);
+    return place;
+  }
+  const [from, to] = await Promise.all([findPlace(originName, '起点'), findPlace(destinationName, '终点')]);
+  const start = from.gcjLocation || wgs84ToGcj02(...from.location);
+  const end = to.gcjLocation || wgs84ToGcj02(...to.location);
+  if (start.join(',') === end.join(',')) throw new Error('起点和终点匹配到了同一个地点');
+  const results = await Promise.allSettled(modes.map(async mode => {
+    const data = await getAmapRoute(mode, start, end, {
+      signal, departureDate, departureTime,
+      transitStrategy: { 'less-walk': '3', cheapest: '1' }[preference] || '0'
+    });
+    const parsed = mode === 'transit' ? parseTransitRoutes(data) : parseRoadRoutes(data, mode);
+    const candidates = parsed.filter(route => Number.isFinite(route.duration) && route.duration > 0)
+      .map((route, index) => ({ ...route, id: `${mode}-${index}`, mode }));
+    if (!candidates.length) throw new Error('暂无可用路线');
+    return candidates;
+  }));
+  signal?.throwIfAborted();
+  return {
+    from, to,
+    routes: results.flatMap(result => result.status === 'fulfilled' ? result.value : []),
+    unavailable: results.flatMap((result, index) => result.status === 'rejected'
+      ? [{ mode: modes[index], reason: result.reason?.message || '暂无可用路线' }] : [])
+  };
+}
+
+async function showTripRoute(trip, route, signal) {
+  signal?.throwIfAborted();
+  assistantTripActive = false;
+  if (profile.value !== route.mode) {
+    profile.value = route.mode;
+    await nextTick();
+  }
+  signal?.throwIfAborted();
+  if (!boundMap) return;
+  clearRoute();
+  origin.value = trip.from.location;
+  destination.value = trip.to.location;
+  originAmap.value = trip.from.gcjLocation || wgs84ToGcj02(...origin.value);
+  destinationAmap.value = trip.to.gcjLocation || wgs84ToGcj02(...destination.value);
+  originQuery.value = trip.from.title;
+  destinationQuery.value = trip.to.title;
+  setMarker('origin', origin.value);
+  setMarker('destination', destination.value);
+  originMarker?.setDraggable(false);
+  destinationMarker?.setDraggable(false);
+  routes.value = [route];
+  assistantTripActive = true;
+  updateRouteData();
+  fitSelectedRoute();
 }
 
 async function planRoute({ origin: originName, destination: destinationName, waypoints = [], mode = 'driving' } = {}) {
@@ -592,12 +663,12 @@ function getAgentContext() {
   };
 }
 
-function clearRoute() {
+function clearRoute({ notifyTrip = true } = {}) {
   searchRequestId += 1;
   searchController?.abort();
   window.clearTimeout(searchTimer);
   searching.value = false;
-  clearRouteResults();
+  clearRouteResults(notifyTrip);
   stopPicking();
   origin.value = null;
   destination.value = null;
@@ -644,11 +715,11 @@ function attachMap(map) {
 }
 
 watch(() => props.map, attachMap, { immediate: true });
-watch(profile, clearRouteResults);
+watch(profile, () => clearRouteResults());
 watch(() => props.active, active => { if (!active) stopPicking(); });
 onBeforeUnmount(detachMap);
 
-defineExpose({ planRoute, clearRoute, getAgentContext });
+defineExpose({ planRoute, compareTrip, showTripRoute, clearRoute, getAgentContext });
 </script>
 
 <template>
@@ -691,7 +762,7 @@ defineExpose({ planRoute, clearRoute, getAgentContext });
     <div v-if="routes.length" class="route-options">
       <button v-for="(route, index) in routes" :key="index" :class="{ active: selectedRoute === index }" @click="selectRoute(index)">
         <strong>{{ route.label || (index === 0 ? '推荐' : `备选 ${index}`) }}</strong>
-        <span>{{ formatDuration(route.duration) }} · {{ formatDistance(route.distance) }}</span>
+        <span>{{ formatDuration(route.duration) }} · {{ formatDistance(route.distance) }} · {{ routePriceLabel(route, profile) }}</span>
       </button>
     </div>
 
@@ -699,9 +770,9 @@ defineExpose({ planRoute, clearRoute, getAgentContext });
       <div class="turn-title"><span>{{ profile === 'transit' ? '换乘详情' : '逐路段导航' }}</span><strong>{{ formatDuration(selectedSummary.duration) }}</strong></div>
       <div class="route-meta">
         <span v-if="selectedSummary.meta?.trafficLights">🚦 {{ selectedSummary.meta.trafficLights }} 个红绿灯</span>
-        <span v-if="selectedSummary.meta?.tolls">收费约 ¥{{ selectedSummary.meta.tolls }}</span>
+        <span v-if="profile === 'driving'">{{ routePriceLabel(selectedSummary, profile) }}</span>
         <span v-if="selectedSummary.meta?.restricted" class="warning">含限行路段</span>
-        <span v-if="profile === 'transit'">票价约 ¥{{ selectedSummary.meta?.fare || 0 }}</span>
+        <span v-if="profile === 'transit'">{{ routePriceLabel(selectedSummary, profile) }}</span>
         <span v-if="profile === 'transit'">步行 {{ formatDistance(selectedSummary.meta?.walkingDistance || 0) }}</span>
       </div>
       <ol>

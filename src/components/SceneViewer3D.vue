@@ -1,20 +1,20 @@
 <template>
   <div class="map-wrapper" :data-city-view="isInCityView">
     <div id="map" class="map-container"></div>
-    <SearchBox :isInCityView="isInCityView" :currentCity="selectedCity" @search-location="handleSearch"/>
-    <div class="controls" v-if="isInCityView">
-      <div class="controls-title"><div><small>EXPLORE & PLAN</small><strong>城市出行工作台</strong></div><button class="tools-collapse" :aria-label="toolsCollapsed ? '展开地图工具' : '收起地图工具'" :aria-expanded="!toolsCollapsed" @click="toolsCollapsed = !toolsCollapsed"><AppIcon :name="toolsCollapsed ? 'plus' : 'minus'" :size="18" /></button></div>
+    <SearchBox v-if="showTools" :isInCityView="isInCityView" :currentCity="selectedCity" @search-location="handleSearch"/>
+    <div class="controls" v-if="isInCityView" v-show="showTools">
+      <div class="controls-title"><strong>路线与绘图</strong><button class="tools-collapse" :aria-label="toolsCollapsed ? '展开工具面板' : '折叠工具面板'" :aria-expanded="!toolsCollapsed" @click="toolsCollapsed = !toolsCollapsed"><AppIcon :name="toolsCollapsed ? 'plus' : 'minus'" :size="18" /></button></div>
       <div v-show="!toolsCollapsed" class="tools-content">
       <div class="tool-tabs" role="tablist" aria-label="地图工具类型">
         <button role="tab" :aria-selected="toolTab === 'route'" :class="{ active: toolTab === 'route' }" @click="toolTab = 'route'"><AppIcon name="route" :size="16" />路径导航</button>
         <button role="tab" :aria-selected="toolTab === 'draw'" :class="{ active: toolTab === 'draw' }" @click="openDrawingTools"><AppIcon name="draw" :size="16" />智能绘图</button>
       </div>
       <div v-show="toolTab === 'route'">
-        <TrafficCondition />
+        <TrafficCondition :map="map" />
         <MobilityPoiLayer ref="mobilityPoiRef" :map="map" :active="isInCityView" />
-        <RouteNavigator ref="routeNavigatorRef" :map="map" :active="toolTab === 'route'" />
+        <RouteNavigator ref="routeNavigatorRef" :map="map" :active="showTools && toolTab === 'route'" @trip-replaced="emit('trip-replaced')" />
       </div>
-      <MapDrawingTools v-if="drawingToolsMounted" v-show="toolTab === 'draw'" :map="map" :active="toolTab === 'draw'" />
+      <MapDrawingTools v-if="drawingToolsMounted" v-show="toolTab === 'draw'" :map="map" :active="showTools && toolTab === 'draw'" />
       </div>
     </div>
     
@@ -24,7 +24,7 @@
     </div>
     
     <!-- 返回地球按钮 (仅在城市视图中显示) -->
-    <div class="back-button" v-if="isInCityView">
+    <div class="back-button" v-if="isInCityView && showTools">
       <button @click="backToGlobe" class="control-item"><AppIcon name="globe" :size="16" />返回地球视角</button>
     </div>
     <Marker v-if="map" ref="markerRef" :map="map" />
@@ -39,8 +39,9 @@ import mapboxgl from 'mapbox-gl';
 import { mapboxToken } from '../utils/token';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import Marker from './Marker.vue'; // 路径根据实际情况调整
+import RouteNavigator from './RouteNavigator.vue';
 import { searchPOI } from '@/utils/amapAPI';
-import { overviewOptions, WUHAN_BOUNDS } from '@/utils/mapView';
+import { workspaceMapPadding, WUHAN_BOUNDS, WUHAN_CENTER } from '@/utils/mapView';
 import { shouldRender3D } from '@/utils/renderPreferences';
 
 
@@ -53,10 +54,12 @@ const props = defineProps({
     type: Boolean,
     default: true
   },
-  performanceMode: { type: Boolean, default: true }
+  performanceMode: { type: Boolean, default: true },
+  showTools: { type: Boolean, default: true },
+  startInCity: { type: Boolean, default: false }
 });
 
-const emit = defineEmits(['city-changed', 'three-d-ready', 'camera-changed', 'request-detail']);
+const emit = defineEmits(['city-changed', 'three-d-ready', 'camera-changed', 'request-detail', 'trip-replaced']);
 
 // WebGL 实例内部有大量可变对象，不应被 Vue 递归代理。
 const map = shallowRef(null);
@@ -74,8 +77,12 @@ const toolsCollapsed = ref(false);
 let styleRequestId = 0;
 let globeEndHandler = null;
 let last3DEnabled = null;
+let overviewActive = false;
+let viewportObserver;
+watch(isInCityView, (inCity) => {
+  if (inCity) toolsCollapsed.value = false;
+});
 const MapDrawingTools = defineAsyncComponent(() => import('@/components/MapDrawingTools.vue'));
-const RouteNavigator = defineAsyncComponent(() => import('@/components/RouteNavigator.vue'));
 const MobilityPoiLayer = defineAsyncComponent(() => import('@/components/MobilityPoiLayer.vue'));
 const TrafficCondition = defineAsyncComponent(() => import('@/components/TrafficCondition.vue'));
 
@@ -84,10 +91,38 @@ const openDrawingTools = () => {
   toolTab.value = 'draw';
 };
 
-// 城市坐标数据
-const cityCoordinates = {
-  '武汉市': { lng: 114.29703, lat: 30.547081 }
-};
+async function compareTrip(request, signal) {
+  if (!map.value) throw new Error('地图正在加载，请稍后重试');
+  if (!isInCityView.value) flyToWuhan();
+  await nextTick();
+  signal?.throwIfAborted();
+  if (!routeNavigatorRef.value) throw new Error('导航工具尚未就绪');
+  routeNavigatorRef.value.clearRoute({ notifyTrip: false });
+  return routeNavigatorRef.value.compareTrip(request, signal);
+}
+
+async function showTripRoute(trip, route, signal) {
+  if (!map.value) throw new Error('地图正在加载，请稍后重试');
+  if (!isInCityView.value) flyToWuhan();
+  await nextTick();
+  if (!routeNavigatorRef.value) throw new Error('导航工具尚未就绪');
+  await routeNavigatorRef.value.showTripRoute(trip, route, signal);
+}
+
+function updateViewport() {
+  if (!map.value) return;
+  const container = map.value.getContainer();
+  const padding = workspaceMapPadding(container.clientWidth, container.clientHeight);
+  const eventData = { workspaceLayout: true };
+  if (map.value.getCanvas().clientWidth !== container.clientWidth || map.value.getCanvas().clientHeight !== container.clientHeight) {
+    map.value.resize(eventData);
+  }
+  const previous = map.value.getPadding();
+  if (Object.keys(padding).some(edge => padding[edge] !== previous[edge])) {
+    map.value.jumpTo({ padding }, eventData);
+  }
+  if (overviewActive) fitWuhan(true);
+}
 
 // 监听地图样式变化
 watch(
@@ -227,53 +262,28 @@ const handleVisibilityChange = () => {
   if (document.hidden) map.value?.stop();
 };
 
-// 飞入武汉函数
-const flyToWuhan = () => {
+function fitWuhan(immediate) {
+  const camera = map.value.cameraForBounds(WUHAN_BOUNDS, { bearing: 0, pitch: 0, maxZoom: 10 });
+  if (!camera) return;
+  const eventData = { workspaceLayout: true };
+  if (immediate) map.value.jumpTo(camera, eventData);
+  else map.value.easeTo({ ...camera, duration: 900 }, eventData);
+}
+
+const flyToWuhan = (immediate = false) => {
   if (!map.value) return;
   selectedCity.value = '武汉市';
-  isInCityView.value = true; // 进入城市视图
-  
-  // 停止自转
-  stopCameraTransition();
-  
-  // 确保map已初始化
-  if (!map.value) return;
-
-  // 城市交互使用平面投影，显著减少高倾角 globe 的实时重投影开销。
-  map.value.setProjection?.('mercator');
-  
-  emit('city-changed', selectedCity.value);
-
-  // 飞行到武汉
-  const container = map.value.getContainer();
-  map.value.fitBounds(WUHAN_BOUNDS, overviewOptions(container.clientWidth, container.clientHeight));
-  
-};
-
-// 飞入选定城市
-const flyToCity = () => {
-  if (!cityCoordinates[selectedCity.value]) return;
-  
-  // 停止自转
-  stopCameraTransition();
-  
-  // 确保map已初始化
-  if (!map.value) return;
-
-  map.value.setProjection?.('mercator');
-  
-  // 更新状态为城市视图
   isInCityView.value = true;
-  
-  const container = map.value.getContainer();
-  map.value.fitBounds(WUHAN_BOUNDS, overviewOptions(container.clientWidth, container.clientHeight));
-  
-  // 通知父组件城市已更改
+  stopCameraTransition();
+  map.value.setProjection?.('mercator');
+  overviewActive = true;
   emit('city-changed', selectedCity.value);
+  fitWuhan(immediate === true);
 };
 
 // 返回地球视角
 const backToGlobe = () => {
+  overviewActive = false;
   // 停止之前的移动
   stopCameraTransition();
   
@@ -413,6 +423,7 @@ async function executeAgentAction(action) {
     case 'clear_route':
       toolTab.value = 'route';
       routeNavigatorRef.value?.clearRoute?.();
+      emit('trip-replaced');
       return { message: '已清除当前路线' };
     default:
       throw new Error('暂不支持该地图操作');
@@ -483,11 +494,11 @@ onMounted(() => {
       container: 'map',
       style: resolveStyleUrl(props.mapStyle),
       config: isStandardStyle() ? { basemap: { show3dObjects: false, lightPreset: 'day' } } : undefined,
-      center: [110, 30],
-      zoom: 2,
+      center: props.startInCity ? WUHAN_CENTER : [110, 30],
+      zoom: props.startInCity ? 8 : 2,
       pitch: 0,
       bearing: 0,
-      projection: 'globe',
+      projection: props.startInCity ? 'mercator' : 'globe',
       renderWorldCopies: false,
       maxTileCacheSize: 256,
       performanceMetricsCollection: false,
@@ -497,7 +508,8 @@ onMounted(() => {
       attributionControl: false,
       antialias: false,
       fadeDuration: 0,
-      maxPitch: 75
+      maxPitch: 75,
+      trackResize: false
     });
     window.mapInstance = map.value;
 
@@ -521,6 +533,9 @@ onMounted(() => {
       configure3D();
     });
 
+    map.value.on('movestart', event => {
+      if (!event.workspaceLayout) overviewActive = false;
+    });
     map.value.on('moveend', () => {
       configure3D();
       const center = map.value.getCenter();
@@ -536,6 +551,10 @@ onMounted(() => {
     map.value.on('error', (e) => {
       console.error('地图加载错误:', e.error);
     });
+    updateViewport();
+    if (props.startInCity) flyToWuhan(true);
+    viewportObserver = new ResizeObserver(updateViewport);
+    viewportObserver.observe(map.value.getContainer());
 
   } catch (error) {
     console.error('地图初始化错误:', error);
@@ -544,6 +563,7 @@ onMounted(() => {
 
 // 组件卸载时清理
 onUnmounted(() => {
+  viewportObserver?.disconnect();
   // 确保停止自转
   stopCameraTransition();
   
@@ -566,6 +586,9 @@ defineExpose({
   flyTo,
   backToGlobe,
   flyToWuhan,
+  compareTrip,
+  showTripRoute,
+  resize: updateViewport,
   executeAgentAction,
   getAgentContext
 });

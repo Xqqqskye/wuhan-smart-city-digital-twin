@@ -1,19 +1,23 @@
 <script setup>
 import { computed, defineAsyncComponent, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import AppIcon from '@/components/AppIcon.vue';
 import BannerBar from '@/components/BannerBar.vue';
 import SceneViewer3D from '@/components/SceneViewer3D.vue';
 import TopButtons from '@/components/TopButtons.vue';
+import TripPlanner from '@/components/TripPlanner.vue';
 import ViewControl from '@/components/ViewControl.vue';
 import { loadPerformanceMode, savePerformanceMode } from '@/utils/renderPreferences';
+import { executeCityQuery } from '@/utils/cityDataService';
 import '@/assets/platform.css';
+import '@/assets/trip.css';
 
 const EnvironmentPanel = defineAsyncComponent(() => import('@/components/EnvironmentPanel.vue'));
 const TrafficRestriction = defineAsyncComponent(() => import('@/components/TrafficRestriction.vue'));
 const QwenAssistant = defineAsyncComponent(() => import('@/components/QwenAssistant.vue'));
 
-const router = useRouter();
 const mapViewerRef = ref(null);
+const tripPlannerRef = ref(null);
+const assistantRef = ref(null);
 
 const currentMapStyle = ref('standard');
 const enable3D = ref(true);
@@ -21,8 +25,20 @@ const currentCity = ref('武汉市');
 const cityMode = ref(false);
 const panelsVisible = ref(true);
 const performanceMode = ref(loadPerformanceMode());
-const agentMounted = ref(false);
+const mapToolsOpen = ref(false);
 const coordinates = ref([114.3, 30.55]);
+
+function compareTrip(request, signal) {
+  return mapViewerRef.value.compareTrip(request, signal);
+}
+
+function showTripRoute(trip, route, signal) {
+  return mapViewerRef.value.showTripRoute(trip, route, signal);
+}
+
+function askAboutTrip() {
+  assistantRef.value?.preparePrompt('请根据当前出行方案，比较耗时、费用和步行距离，帮我选一条。');
+}
 
 function togglePerformanceMode() {
   performanceMode.value = !performanceMode.value;
@@ -50,8 +66,9 @@ function handleToggle3D(enabled) {
 }
 
 function handleCityChanged(city) {
-  cityMode.value = Boolean(city);
-  if (city) agentMounted.value = true;
+  const inCity = Boolean(city);
+  if (inCity !== cityMode.value) mapToolsOpen.value = inCity;
+  cityMode.value = inCity;
   if (city) currentCity.value = city;
 }
 
@@ -71,11 +88,14 @@ function getAgentContext() {
     mapStyleName: currentStyleName.value,
     enable3D: enable3D.value && !performanceMode.value,
     performanceMode: performanceMode.value,
-    ...(mapViewerRef.value?.getAgentContext?.() || {})
+    ...(mapViewerRef.value?.getAgentContext?.() || {}),
+    trip: tripPlannerRef.value?.getTripContext()
   };
 }
 
 async function handleAgentAction(action) {
+  if (action?.type === 'plan_trip') return tripPlannerRef.value.planFromAssistant(action.args);
+  if (action?.type === 'open_tool') mapToolsOpen.value = true;
   if (action?.type === 'set_map_style') {
     const styleId = action.args?.styleId;
     if (!Object.prototype.hasOwnProperty.call(styleNames, styleId)) throw new Error('不支持该底图样式');
@@ -90,28 +110,30 @@ async function handleAgentAction(action) {
 }
 
 async function handleAgentQuery(action) {
-  const { executeCityQuery } = await import('@/utils/cityDataService');
   return executeCityQuery(action, currentCity.value);
 }
 
-function goHome() {
-  router.push('/welcome');
+function locateWuhan() {
+  mapViewerRef.value?.flyToWuhan();
 }
 </script>
 
 <template>
-  <main class="platform-page">
+  <main class="platform-page travel-workspace">
     <SceneViewer3D
       ref="mapViewerRef"
       :map-style="currentMapStyle"
       :enable3-d="enable3D"
       :performance-mode="performanceMode"
+      :show-tools="mapToolsOpen"
+      start-in-city
       @city-changed="handleCityChanged"
       @camera-changed="coordinates = $event"
+      @trip-replaced="tripPlannerRef?.clearTrip()"
       @request-detail="performanceMode = false; savePerformanceMode(false)"
     />
 
-    <BannerBar :view-label="viewLabel" @home="goHome" />
+    <BannerBar :view-label="viewLabel" @home="locateWuhan" />
     <TopButtons
       :map-style="currentMapStyle"
       :enable3-d="enable3D"
@@ -122,27 +144,39 @@ function goHome() {
     />
     <ViewControl v-if="cityMode" @view-control="handleViewControl" />
 
-    <div v-if="!cityMode" class="panel-switch">
+    <button type="button" class="map-tools-toggle" :aria-expanded="mapToolsOpen" @click="mapToolsOpen = !mapToolsOpen">
+      <AppIcon name="layers" :size="16" />{{ mapToolsOpen ? '收起地图工具' : '地图工具' }}
+    </button>
+
+    <QwenAssistant
+      ref="assistantRef"
+      class="trip-panel"
+      :city="currentCity"
+      :city-mode="cityMode"
+      :context-provider="getAgentContext"
+      :action-executor="handleAgentAction"
+      :query-executor="handleAgentQuery"
+      @message-sent="tripPlannerRef?.collapseResults()"
+    >
+      <template #trip>
+        <TripPlanner
+          ref="tripPlannerRef"
+          :compare="compareTrip"
+          :show-route="showTripRoute"
+          @ask-about-trip="askAboutTrip"
+        />
+      </template>
+    </QwenAssistant>
+
+    <div v-if="!cityMode && mapToolsOpen" class="panel-switch">
       <button @click="panelsVisible = !panelsVisible">
         <span class="switch-dot"></span>{{ panelsVisible ? '隐藏数据面板' : '显示数据面板' }}
       </button>
     </div>
 
-    <aside v-if="!cityMode && panelsVisible" class="right-panels">
+    <aside v-if="!cityMode && panelsVisible && mapToolsOpen" class="right-panels globe-data-panels">
       <EnvironmentPanel :city="currentCity" class="data-panel" />
       <TrafficRestriction class="data-panel" />
-    </aside>
-
-    <!-- 城市智能体面板：进入城市视图后，作为右侧数据面板的一部分展示 -->
-    <aside v-if="agentMounted" v-show="cityMode" class="right-panels agent-sidebar">
-      <QwenAssistant
-        :city="currentCity"
-        :city-mode="cityMode"
-        :context-provider="getAgentContext"
-        :action-executor="handleAgentAction"
-        :query-executor="handleAgentQuery"
-        class="data-panel"
-      />
     </aside>
 
     <div class="system-bar">

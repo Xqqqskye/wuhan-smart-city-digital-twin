@@ -104,7 +104,12 @@ export async function getAmapRoute(mode, origin, destination, options = {}) {
   if (mode === 'transit') {
     parameters.set('city1', '027');
     parameters.set('city2', '027');
-    parameters.set('strategy', '0');
+    parameters.set('strategy', options.transitStrategy || '0');
+    if (options.departureDate) parameters.set('date', options.departureDate);
+    if (options.departureTime) {
+      parameters.set('time', options.departureTime.replace(':', '-'));
+      parameters.set('nightflag', '1');
+    }
   }
 
   const data = await fetchAmap(`${AMAP_BASE_URL}/v5/direction/${endpoint}?${parameters}`, { signal: options.signal });

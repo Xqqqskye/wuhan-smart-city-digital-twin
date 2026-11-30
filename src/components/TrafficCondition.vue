@@ -14,7 +14,8 @@
 </template>
   
   <script setup>
-  import { ref, onMounted, onBeforeUnmount } from 'vue';
+  import { ref, watch, onBeforeUnmount } from 'vue';
+  const props = defineProps({ map: { type: Object, default: null } });
   let districtData = null;
   let districtRequest = null;
   let loadingDistricts = false;
@@ -25,26 +26,12 @@
   const trafficVisible   = ref(false);
   
   let map = null;
-  let retryTimer = null;
   const DISTRICT_LAYER_ID = 'wuhan-districts';
   const DISTRICT_LABEL_LAYER_ID = 'wuhan-districts-label'; // 新增标签图层ID
   
   // 功能显示
   const toggleTrafficModule = () => {showDropdown.value = !showDropdown.value;
   };
-  
-  // 等待外部 mapInstance
-  onMounted(() => {
-    const checkMap = () => {
-      if (window.mapInstance?.isStyleLoaded?.()) {
-        map = window.mapInstance;
-        map.on('style.load', handleStyleReload);
-        return;
-      }
-      retryTimer = setTimeout(checkMap, 500);
-    };
-    checkMap();
-  });
   
   // 行政区拥堵
   const toggleDistricts = async () => {
@@ -57,21 +44,24 @@
       } catch { districtRequest = null; return; }
       finally { loadingDistricts = false; }
     }
-    if (!map?.isStyleLoaded()) return;
     districtsVisible.value = !districtsVisible.value;
-    
+    syncDistricts();
+  };
+
+  function syncDistricts() {
+    if (!map?.isStyleLoaded() || !districtData) return;
     if (districtsVisible.value && !map.getLayer(DISTRICT_LAYER_ID)) {
       // 添加GeoJSON数据源
-      map.addSource(DISTRICT_LAYER_ID, {
-        type: 'geojson',
-        data: districtData
-      });
+      if (!map.getSource(DISTRICT_LAYER_ID)) {
+        map.addSource(DISTRICT_LAYER_ID, { type: 'geojson', data: districtData });
+      }
   
       // 添加填充图层（动态颜色）
       map.addLayer({
         id: DISTRICT_LAYER_ID,
         type: 'fill',
         source: DISTRICT_LAYER_ID,
+        ...(map.getSlots().includes('bottom') && { slot: 'bottom' }),
         paint: { 
           // 使用线性插值根据congestionIndex生成颜色（0-100范围）
           'fill-color': [
@@ -85,7 +75,7 @@
           ], 
           'fill-opacity': 0.7 
         }
-      });
+      }, map.getLayer('smart-navigation-routes-alt') ? 'smart-navigation-routes-alt' : undefined);
   
       // 新增：添加标签图层
       map.addLayer({
@@ -109,7 +99,7 @@
         }
       });
   
-    } else if (map.getLayer(DISTRICT_LAYER_ID)) {
+    } else if (!districtsVisible.value && map.getLayer(DISTRICT_LAYER_ID)) {
       // 移除时先删标签图层，再删填充图层，最后删数据源
       if (map.getLayer(DISTRICT_LABEL_LAYER_ID)) {
         map.removeLayer(DISTRICT_LABEL_LAYER_ID);
@@ -117,23 +107,23 @@
       map.removeLayer(DISTRICT_LAYER_ID);
       map.removeSource(DISTRICT_LAYER_ID);
     }
-  };
+  }
   
   // 创建mapbox原生交通图层
   const createTrafficLayer = () => {
-    if (!map?.isStyleLoaded?.() || map.getSource('mapbox-traffic')) return;
+    if (!map?.isStyleLoaded?.() || map.getLayer('mapbox-traffic-layer')) return;
   
-    map.addSource('mapbox-traffic', {
-      type: 'vector',
-      url: 'mapbox://mapbox.mapbox-traffic-v1'
-    });
+    if (!map.getSource('mapbox-traffic')) {
+      map.addSource('mapbox-traffic', { type: 'vector', url: 'mapbox://mapbox.mapbox-traffic-v1' });
+    }
   
     map.addLayer({
       id: 'mapbox-traffic-layer',
       type: 'line',
       source: 'mapbox-traffic',
       'source-layer': 'traffic',
-      layout: { visibility: 'none' },
+      layout: { visibility: trafficVisible.value ? 'visible' : 'none' },
+      ...(map.getSlots().includes('middle') && { slot: 'middle' }),
       paint: {
         'line-color': [
           'match', ['get', 'congestion'],
@@ -145,33 +135,47 @@
         ],
         'line-width': 3
       }
-    });
+    }, map.getLayer('smart-navigation-routes-alt') ? 'smart-navigation-routes-alt' : undefined);
   };
   
   // mapbox实时交通显示与隐藏
   const locateAndQueryTraffic = () => {
     if (!map) return;
-  
-    // 首次加载时创建图层
-    createTrafficLayer();
-  
-    if (!map.getLayer('mapbox-traffic-layer')) createTrafficLayer();
-    if (!map.getLayer('mapbox-traffic-layer')) return;
-    const visible = map.getLayoutProperty('mapbox-traffic-layer', 'visibility') === 'visible';
-    map.setLayoutProperty('mapbox-traffic-layer', 'visibility', visible ? 'none' : 'visible');
-    trafficVisible.value = !visible;
+    trafficVisible.value = !trafficVisible.value;
+    syncTraffic();
   };
 
-  const handleStyleReload = () => {
-    districtsVisible.value = false;
-    trafficVisible.value = false;
-  };
+  function syncTraffic() {
+    if (!map?.isStyleLoaded()) return;
+    if (!map.getLayer('mapbox-traffic-layer')) {
+      if (trafficVisible.value) createTrafficLayer();
+      return;
+    }
+    const visibility = trafficVisible.value ? 'visible' : 'none';
+    if (map.getLayoutProperty('mapbox-traffic-layer', 'visibility') !== visibility) {
+      map.setLayoutProperty('mapbox-traffic-layer', 'visibility', visibility);
+    }
+  }
 
-  onBeforeUnmount(() => {
-    if (retryTimer) clearTimeout(retryTimer);
-    if (map) map.off('style.load', handleStyleReload);
+  function restoreOverlays() {
+    syncDistricts();
+    syncTraffic();
+  }
+
+  function detachMap() {
+    map?.off('style.load', restoreOverlays);
+    map?.off('idle', restoreOverlays);
     map = null;
-  });
+  }
+
+  watch(() => props.map, nextMap => {
+    detachMap();
+    map = nextMap;
+    map?.on('style.load', restoreOverlays);
+    map?.on('idle', restoreOverlays);
+    restoreOverlays();
+  }, { immediate: true });
+  onBeforeUnmount(detachMap);
   </script>
   
   <style scoped>

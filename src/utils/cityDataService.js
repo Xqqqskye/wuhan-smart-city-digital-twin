@@ -128,11 +128,12 @@ export async function queryTrafficCondition() {
 }
 
 /** 城市公开网络情报：由服务端 Qwen 联网搜索，返回可核验的来源链接 */
-export async function queryCityWeb(query, city = '武汉市') {
+export async function queryCityWeb(query, city = '武汉市', { signal, kind } = {}) {
   const response = await fetch('/api/qwen/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, city })
+    body: JSON.stringify({ query, city, kind }),
+    signal
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || '城市网络情报暂不可用');
