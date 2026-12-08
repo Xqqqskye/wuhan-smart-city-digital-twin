@@ -43,6 +43,7 @@ import RouteNavigator from './RouteNavigator.vue';
 import { searchPOI } from '@/utils/amapAPI';
 import { workspaceMapPadding, WUHAN_BOUNDS, WUHAN_CENTER } from '@/utils/mapView';
 import { shouldRender3D } from '@/utils/renderPreferences';
+import { itineraryGeoJSON, setItineraryLayers } from '@/utils/travelMap';
 
 
 const props = defineProps({
@@ -56,6 +57,7 @@ const props = defineProps({
   },
   performanceMode: { type: Boolean, default: true },
   showTools: { type: Boolean, default: true },
+  itineraryDay: { type: Object, default: null },
   startInCity: { type: Boolean, default: false }
 });
 
@@ -79,6 +81,25 @@ let globeEndHandler = null;
 let last3DEnabled = null;
 let overviewActive = false;
 let viewportObserver;
+let itineraryData;
+let itineraryKey = '';
+function syncItinerary() {
+  const day = isInCityView.value ? props.itineraryDay : null;
+  itineraryData = itineraryGeoJSON(day);
+  setItineraryLayers(map.value, itineraryData);
+  const key = day ? [day.date, ...day.stops.map(stop => stop.id)].join('|') : '';
+  const zoomToDay = key !== itineraryKey && day?.stops.length;
+  itineraryKey = key;
+  if (zoomToDay && map.value) {
+    const bounds = new mapboxgl.LngLatBounds();
+    for (const feature of itineraryData.features) {
+      if (feature.geometry.type === 'Point') bounds.extend(feature.geometry.coordinates);
+      else feature.geometry.coordinates.forEach(point => bounds.extend(point));
+    }
+    map.value.fitBounds(bounds, { maxZoom: 15, pitch: 0, bearing: 0, duration: 600 });
+  }
+}
+watch(() => props.itineraryDay, syncItinerary);
 watch(isInCityView, (inCity) => {
   if (inCity) toolsCollapsed.value = false;
 });
@@ -298,6 +319,8 @@ const backToGlobe = () => {
     isInCityView.value = false;
     selectedCity.value = '';
     emit('city-changed', '');
+    itineraryData = itineraryGeoJSON(null);
+    setItineraryLayers(map.value, itineraryData);
     globeEndHandler = null;
     configure3D();
   };
@@ -544,6 +567,11 @@ onMounted(() => {
     // Camera movement can end while tiles are still loading. Recheck at idle;
     // configure3D exits immediately when the effective state has not changed.
     map.value.on('idle', configure3D);
+    map.value.on('idle', () => {
+      if (itineraryData?.features.length && !map.value.getSource('itinerary-day')) {
+        setItineraryLayers(map.value, itineraryData);
+      }
+    });
     map.value.on('click', () => { if (!isInCityView.value) flyToWuhan(); });
 
     document.addEventListener('visibilitychange', handleVisibilityChange);

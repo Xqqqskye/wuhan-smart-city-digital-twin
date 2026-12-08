@@ -55,7 +55,7 @@ const starterCards = [
   { icon: 'bus', title: '从黄鹤楼去武汉站', description: '公交地铁，尽量少走路', prompt: suggestions[0] },
   { icon: 'bolt', title: '找充电站并规划路线', description: '查找武汉大学附近的充电站', prompt: suggestions[2] },
   { icon: 'globe', title: '看看城市正在发生什么', description: '联网检索 · 查看公开信息来源', prompt: suggestions[1] },
-  { icon: 'route', title: '今天出门怎么走', description: '查询限行 · 辅助出行决策', prompt: suggestions[3] }
+  { icon: 'route', title: '规划两天武汉行程', description: '历史文化 · 景点、餐饮与住宿', prompt: '请规划从明天开始的武汉两日游，一个人，偏好历史文化，团队预算800元，节奏适中，从首个景点开始，坐公交地铁。' }
 ];
 const profileOpen = ref(false);
 const newPlaceName = ref('');
@@ -74,7 +74,8 @@ const pendingRequests = new Set();
 const actionName = action => action?.label || ({
   enter_city: '进入武汉', show_globe: '返回地球', fly_to: '定位地点',
   set_map_style: '切换底图', toggle_3d: '调整三维建筑', set_view: '切换视角',
-  show_facilities: '加载出行设施', navigate: '规划路线', plan_trip: '生成出行方案', open_tool: '打开地图工具', clear_route: '清除路线',
+  show_facilities: '加载出行设施', navigate: '规划路线', plan_trip: '生成出行方案', plan_itinerary: '规划多日行程', open_tool: '打开地图工具', clear_route: '清除路线',
+  confirm_itinerary: '确认骨架并校验行程', replace_itinerary_stop: '替换行程地点', delay_itinerary: '重排剩余行程',
   search_place: '搜索地点', update_memory: '更新用户记忆', call_external_tool: '调用城市服务',
   query_weather: '查询天气', query_air_quality: '查询空气质量', query_restriction: '查询限行规则',
   query_traffic: '读取路况图层', query_news: '查询热点新闻', query_city_web: '搜索城市网络情报'

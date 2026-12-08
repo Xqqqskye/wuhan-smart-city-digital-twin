@@ -1,0 +1,74 @@
+import unittest
+from datetime import date, time
+
+from server.travel import Day, Place, Quote, TravelRequest, WorkflowState, budget_agent, opening_windows, proposed_repair, verify
+
+
+MONDAY = date(2026, 12, 7)
+
+
+def place(identifier, name, venue="unknown", **values):
+    return Place(id=identifier, name=name, address="", category=values.pop("category", "attraction"),
+                 gcj=values.pop("gcj", (114.3, 30.5)), venue=venue, **values)
+
+
+class ItineraryChecks(unittest.TestCase):
+    def setUp(self):
+        self.request = TravelRequest(city="武汉市", startDate=MONDAY, days=1, travelers=2,
+                                     budget=120, maxWalkingMinutes=20, dailyEnd=time(12))
+        self.weather = {MONDAY.isoformat(): {"severe": False, "label": "晴"}}
+
+    def test_closed_days_and_unknown_hours_are_distinct(self):
+        museum = place("m", "博物馆", hoursWeek="周一闭馆；周二至周日 09:00–17:00")
+        unverified = place("p", "展览馆", hoursToday="08:00–17:00", hoursDate=date(2026, 12, 6))
+        self.assertEqual(opening_windows(museum, MONDAY), [])
+        self.assertEqual(opening_windows(museum, date(2026, 12, 8)), [(540, 1020)])
+        self.assertIsNone(opening_windows(unverified, MONDAY))
+
+    def test_detects_time_walking_and_cost_with_missing_data(self):
+        closed = place("m", "纪念馆", hoursWeek="周一闭馆")
+        meal = place("f", "餐厅", category="food", hoursWeek="每日 09:00-12:00")
+        day = Day(date=MONDAY, stops=[closed, meal])
+        segments = [[{"minutes": 90, "toll": None, "walkMinutes": 90}]]
+        budget = budget_agent(self.request, [day], segments, {})
+        self.assertEqual(budget["total"], 220)
+        self.assertEqual(budget["unknownTolls"], 1)
+        issues, _ = verify(self.request, [day], segments, self.weather, budget, {})
+        codes = {item["code"] for item in issues}
+        self.assertTrue({"closed", "opening_conflict", "time_overrun", "walking_limit", "budget_overrun",
+                         "estimated_prices", "transport_cost"} <= codes)
+
+    def test_budget_preserves_zero_quote_and_user_override(self):
+        museum = place("m", "博物馆", cost=0)
+        hotel = place("h", "酒店", category="hotel")
+        day = Day(date=MONDAY, stops=[museum, hotel])
+        quotes = {
+            (MONDAY, "m"): Quote(date=MONDAY, id="m", amount=50, source="test"),
+            (MONDAY, "h"): Quote(date=MONDAY, id="h", amount=0, available=True, source="test"),
+        }
+        budget = budget_agent(self.request, [day], [[]], quotes)
+        self.assertEqual(budget["total"], 0)
+        self.assertEqual(budget["provenance"]["参考单价"], 0)
+
+    def test_weather_repair_cannot_replace_completed_stops(self):
+        completed = place("done", "公园", "outdoor")
+        future = place("next", "江滩", "outdoor")
+        replacement = place("museum", "博物馆", "indoor")
+        state = WorkflowState(request=self.request, days=[Day(date=MONDAY, stops=[completed, future], locked=1)],
+                              candidates=[replacement])
+        issues = [{"code": "weather_outdoor", "day": 1, "stopId": item.id} for item in [completed, future]]
+        days, day, code = proposed_repair(state, issues, restricted_day=1)
+        self.assertEqual(day, 1)
+        self.assertEqual(code, "weather_outdoor")
+        self.assertEqual([item.id for item in days[0].stops], ["done", "museum"])
+
+    def test_delay_skips_completed_dwell_and_restarts_from_user_time(self):
+        visited = place("done", "博物馆", duration=180)
+        future = place("next", "餐厅", category="food", duration=30, cost=0)
+        day = Day(date=MONDAY, stops=[visited, future], locked=1, startAt=time(11))
+        legs = [[{"minutes": 15, "toll": 0, "walkMinutes": 15}]]
+        budget = budget_agent(self.request, [day], legs, {})
+        issues, timing = verify(self.request, [day], legs, self.weather, budget, {})
+        self.assertTrue(timing[0][0]["completed"])
+        self.assertEqual(timing[0][1]["start"], 675)
+        self.assertNotIn("time_overrun", {item["code"] for item in issues})

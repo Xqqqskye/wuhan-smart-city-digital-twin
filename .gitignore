@@ -31,3 +31,5 @@ coverage
 *.sw?
 
 *.tsbuildinfo
+.venv/
+__pycache__/

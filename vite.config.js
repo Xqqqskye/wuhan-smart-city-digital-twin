@@ -5,7 +5,7 @@ import vue from '@vitejs/plugin-vue'
 
 const CITY_AGENT_ACTIONS = new Set([
   'enter_city', 'show_globe', 'fly_to', 'set_map_style', 'toggle_3d',
-  'set_view', 'show_facilities', 'plan_trip', 'navigate', 'open_tool', 'clear_route',
+  'set_view', 'show_facilities', 'plan_trip', 'plan_itinerary', 'confirm_itinerary', 'replace_itinerary_stop', 'delay_itinerary', 'navigate', 'open_tool', 'clear_route',
   'query_weather', 'query_air_quality', 'query_restriction', 'query_traffic', 'query_city_web',
   'search_place', 'update_memory', 'call_external_tool'
 ])
@@ -39,6 +39,25 @@ function sanitiseTripContext(trip) {
   }
 }
 
+function sanitiseItinerary(value) {
+  if (!value || !Number.isInteger(value.revision) || !Array.isArray(value.days)) return null
+  const request = value.request || {}
+  return {
+    revision: value.revision,
+    phase: value.phase === 'confirmed' ? 'confirmed' : 'draft',
+    status: clampText(value.status, 32),
+    activeDay: Math.min(5, Math.max(1, Number(value.activeDay) || 1)),
+    request: { city: clampText(request.city, 40), startDate: clampText(request.startDate, 10), days: request.days,
+      origin: clampText(request.origin, 70), travelers: request.travelers, budget: tripMetric(request.budget), pace: clampText(request.pace, 16) },
+    days: value.days.slice(0, 5).map(day => ({ date: clampText(day?.date, 10), theme: clampText(day?.theme, 60),
+      startAt: clampText(day?.startAt, 8), locked: Math.min(7, Math.max(0, Number(day?.locked) || 0)),
+      stops: Array.isArray(day?.stops) ? day.stops.slice(0, 7).map(stop => ({
+        id: clampText(stop?.id, 80), name: clampText(stop?.name, 100), category: clampText(stop?.category, 20)
+      })) : [] })),
+    budget: value.budget ? { total: tripMetric(value.budget.total), difference: Number.isFinite(value.budget.difference) ? value.budget.difference : null } : null
+  }
+}
+
 function sanitiseAgentContext(value) {
   if (!value || typeof value !== 'object') return {}
   const map = value.map && typeof value.map === 'object' ? value.map : {}
@@ -66,6 +85,7 @@ function sanitiseAgentContext(value) {
       summary: clampText(route.summary, 120)
     },
     trip: sanitiseTripContext(value.trip),
+    itinerary: sanitiseItinerary(value.itinerary),
     facilities: {
       parking: Boolean(facilities.parking),
       charging: Boolean(facilities.charging),
@@ -94,7 +114,7 @@ function sanitiseAgentContext(value) {
   }
 }
 
-function normaliseAgentAction(action, userRequest) {
+function normaliseAgentAction(action, userRequest, itinerary) {
   if (!action || typeof action !== 'object' || !CITY_AGENT_ACTIONS.has(action.type)) return null
   const args = action.args && typeof action.args === 'object' ? action.args : {}
   const base = { type: action.type, label: clampText(action.label, 40) }
@@ -105,6 +125,45 @@ function normaliseAgentAction(action, userRequest) {
   if (action.type === 'show_facilities') {
     const kinds = Array.isArray(args.kinds) ? args.kinds.filter(kind => ['parking', 'charging'].includes(kind)) : []
     return { ...base, args: { kinds: [...new Set(kinds)] } }
+  }
+  if (action.type === 'plan_itinerary') {
+    const city = clampText(args.city, 40)
+    const startDate = clampText(args.startDate, 10)
+    const days = args.days
+    const travelers = args.travelers
+    if (city.length < 2 || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !Number.isInteger(days) || days < 1 || days > 5 ||
+      !Number.isInteger(travelers) || travelers < 1 || travelers > 12 ||
+      !['relaxed', 'moderate', 'busy'].includes(args.pace) || typeof args.origin !== 'string' ||
+      !(args.budget === null || (Number.isFinite(args.budget) && args.budget >= 0 && args.budget <= 100000))) return null
+    return { ...base, args: {
+      city, days, travelers, pace: args.pace, preferences: clampText(args.preferences, 240), origin: clampText(args.origin, 70),
+      startDate,
+      budget: args.budget,
+      exclusions: Array.isArray(args.exclusions) ? args.exclusions.map(value => clampText(value, 30)).filter(Boolean).slice(0, 8) : [],
+      maxWalkingMinutes: Number.isInteger(args.maxWalkingMinutes) && args.maxWalkingMinutes >= 10 && args.maxWalkingMinutes <= 960 ? args.maxWalkingMinutes : null,
+      transport: ['driving', 'transit'].includes(args.transport) ? args.transport : 'walking'
+    } }
+  }
+  if (action.type === 'confirm_itinerary') {
+    if (itinerary?.phase !== 'draft' || !/确认|可以|同意|就按|继续|开始计算|按这个|按这版/.test(userRequest) ||
+      /不确认|不用确认|别确认|别算|先别|不要|暂不|先不/.test(userRequest)) return null
+    return { ...base, args: { revision: itinerary.revision } }
+  }
+  if (['replace_itinerary_stop', 'delay_itinerary'].includes(action.type)) {
+    const day = args.day
+    if (!Number.isInteger(day) || day < 1 || !itinerary?.days[day - 1]) return null
+    const schedule = itinerary.days[day - 1]
+    if (action.type === 'replace_itinerary_stop') {
+      const placeId = clampText(args.placeId, 80)
+      const keyword = clampText(args.keyword, 80)
+      if (!keyword || !schedule.stops.slice(schedule.locked).some(stop => stop.id === placeId)) return null
+      return { ...base, args: { revision: itinerary.revision, day, placeId, keyword } }
+    }
+    const startAt = clampText(args.startAt, 5)
+    if (itinerary.phase !== 'confirmed' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startAt)) return null
+    const completed = args.completed
+    if (completed !== undefined && (!Number.isInteger(completed) || completed < schedule.locked || completed > schedule.stops.length)) return null
+    return { ...base, args: { revision: itinerary.revision, day, startAt, completed } }
   }
   if (action.type === 'plan_trip') {
     const origin = clampText(args.origin, 70)
@@ -154,15 +213,18 @@ function normaliseAgentAction(action, userRequest) {
   return { ...base, args: {} }
 }
 
-function parseAgentResponse(rawContent, userRequest) {
+function parseAgentResponse(rawContent, userRequest, itinerary) {
   const fallback = { content: clampText(rawContent, 5000) || '暂未获得有效回答', actions: [] }
   try {
     const jsonText = String(rawContent || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
     const parsed = JSON.parse(jsonText)
     const actions = Array.isArray(parsed.actions)
-      ? parsed.actions.map(action => normaliseAgentAction(action, userRequest)).filter(Boolean).slice(0, 4)
+      ? parsed.actions.map(action => normaliseAgentAction(action, userRequest, itinerary)).filter(Boolean).slice(0, 4)
       : []
     const plan = Array.isArray(parsed.plan) ? parsed.plan.slice(0, 8).map(item => clampText(item, 100)).filter(Boolean) : []
+    if (!actions.length && Array.isArray(parsed.actions) && parsed.actions.some(action => action?.type === 'plan_itinerary')) {
+      return { content: '请补充行程条件：目的地、出发日期、天数、人数、团队预算、旅行节奏和首日市内出发地。预算不限或从首个景点开始时，可以直接说明。', actions: [], plan: [] }
+    }
     return { content: clampText(parsed.reply || parsed.content, 5000) || fallback.content, actions, plan }
   } catch {
     return fallback
@@ -185,6 +247,10 @@ const CITY_AGENT_SYSTEM_PROMPT = `你是武汉城市智能体。你可以直接�
 - navigate：用于有明确驾车途经点的多站路线或当前地图中心定位路线，args={"origin":"起点","destination":"终点","waypoints":["途经点"],"mode":"driving|transit|walking|bicycling"}。transit 表示公交和地铁综合出行；途经点目前仅驾车支持。
 - search_place：搜索真实地点作为后续步骤依据，args={"query":"加油站","near":"可选参考地点"}。
 - open_tool：只在用户明确要求打开地图工具时使用，args={"tool":"route|draw"}。不需要为了执行 plan_trip 打开地图工具。
+- plan_itinerary：仅生成多日旅游骨架。先追问缺失的目的地、日期、天数、人数、团队预算、旅行节奏和首日市内出发地，可从对话历史提取。args={"city":"武汉市","startDate":"YYYY-MM-DD","days":2,"travelers":1,"preferences":"主题","budget":800,"pace":"relaxed|moderate|busy","origin":"地点","transport":"walking|driving|transit","exclusions":["明确排除的地点关键词"],"maxWalkingMinutes":120}。用户明确不限预算时 budget=null；用户确认从首个景点开始时 origin=""。跨城段交通单独说明范围。信息不足时只提问，actions 为空。
+- confirm_itinerary：当前 itinerary.phase=draft 且用户明确同意此骨架时，才调用计算并校验；args={}。
+- replace_itinerary_stop：局部更换地点，引用当前 itinerary 中的日期序号和地点 ID。args={"day":1,"placeId":"当前地点ID","keyword":"新地点或区域关键词"}。存在多个可能目标时先澄清。用户在工作台手动更新的 itinerary 优先于聊天历史。
+- delay_itinerary：调整已确认行程的当日剩余部分。args={"day":1,"startAt":"11:00","completed":2}。只从用户明确提供的信息提取完成站点数，未提供时省略并沿用已有锁定数；缺少日期或时间时询问。
 - clear_route：清除当前路线。
 - update_memory：保存用户主动告知的画像，args 可包含 name、home、work、placeName、placeAddress、preferredMode、careWeather、careAirQuality、careRestriction。只有用户明确表达“记住/我家/我公司/我偏好”等信息时使用。
 数据查询工具：
@@ -204,6 +270,7 @@ const CITY_AGENT_SYSTEM_PROMPT = `你是武汉城市智能体。你可以直接�
 const CONTINUATION_SYSTEM_PROMPT = `以下是前端刚执行完的真实工具结果。请检查用户最初目标是否已经完成：
 - 已完成：给出最终简洁结论，actions 返回空数组。
 - plan_trip 成功后，依据本轮工具结果简短说明推荐理由、预估耗时和费用口径，不重复规划同一行程。天气、空气质量、路况和公告仅在本轮拿到相应数据时才说明，忽略历史消息里的旧数值。
+- plan_itinerary 成功后概要列出主题和核心地点，等待用户确认骨架，actions 返回空数组。confirm_itinerary、replace_itinerary_stop、delay_itinerary 成功后依据本轮结果解释变化、冲突与待核实项。预算为参考估算，不能描述为整单实时价格。
 - 未完成：根据结果动态调整计划并返回下一批必要 actions，例如先 search_place 找到加油站，再 navigate 并把找到的地点加入 waypoints。
 - 查询结果要融合推理，不要逐字段复述；任何 error 都必须如实说明。query_city_web 结果必须用 [1][2] 等序号标注关键信息对应的 sources，并说明公开网页不等于平台全量数据。
 仍然只返回约定的 JSON 对象，不要输出 JSON 之外的文字。`
@@ -478,7 +545,7 @@ function qwenProxy(env) {
       }
       const rawContent = data?.choices?.[0]?.message?.content
       const userRequest = toolResults.length ? '' : messages.findLast(message => message.role === 'user')?.content || ''
-      const agentResponse = parseAgentResponse(rawContent, userRequest)
+      const agentResponse = parseAgentResponse(rawContent, userRequest, agentContext.itinerary)
       return sendJson(res, 200, { ...agentResponse, model })
     } catch (error) {
       return sendJson(res, 500, { error: error?.message || '助手请求失败' })
@@ -613,7 +680,7 @@ function amapProxy(env) {
   const cache = new Map()
   const allowedPaths = new Set([
     '/v3/ip',
-    '/v3/place/text', '/v3/place/polygon',
+    '/v3/place/text', '/v3/place/polygon', '/v5/place/text',
     '/v3/weather/weatherInfo',
     '/v3/geocode/geo', '/v3/geocode/regeo',
     '/v3/direction/driving',
@@ -688,8 +755,11 @@ function amapProxy(env) {
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
+  const proxy = { '/api/travel': env.TRAVEL_API_URL || 'http://127.0.0.1:8002' }
   return {
   plugins: [vue(), qwenProxy(env), cityConnectorProxy(env), amapProxy(env)],
+  server: { proxy },
+  preview: { proxy },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url))

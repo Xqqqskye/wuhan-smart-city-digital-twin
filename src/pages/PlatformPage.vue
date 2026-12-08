@@ -5,6 +5,7 @@ import BannerBar from '@/components/BannerBar.vue';
 import SceneViewer3D from '@/components/SceneViewer3D.vue';
 import TopButtons from '@/components/TopButtons.vue';
 import TripPlanner from '@/components/TripPlanner.vue';
+import TravelStudio from '@/components/TravelStudio.vue';
 import ViewControl from '@/components/ViewControl.vue';
 import { loadPerformanceMode, savePerformanceMode } from '@/utils/renderPreferences';
 import { executeCityQuery } from '@/utils/cityDataService';
@@ -18,6 +19,9 @@ const QwenAssistant = defineAsyncComponent(() => import('@/components/QwenAssist
 const mapViewerRef = ref(null);
 const tripPlannerRef = ref(null);
 const assistantRef = ref(null);
+const itineraryRef = ref(null);
+const itineraryOpen = ref(false);
+const itineraryDay = ref(null);
 
 const currentMapStyle = ref('standard');
 const enable3D = ref(true);
@@ -89,13 +93,25 @@ function getAgentContext() {
     enable3D: enable3D.value && !performanceMode.value,
     performanceMode: performanceMode.value,
     ...(mapViewerRef.value?.getAgentContext?.() || {}),
-    trip: tripPlannerRef.value?.getTripContext()
+    trip: tripPlannerRef.value?.getTripContext(),
+    itinerary: itineraryRef.value?.getContext()
   };
 }
 
 async function handleAgentAction(action) {
+  if (action?.type === 'plan_itinerary') {
+    openItinerary();
+    return itineraryRef.value.generateFromAssistant(action.args);
+  }
+  if (['confirm_itinerary', 'replace_itinerary_stop', 'delay_itinerary'].includes(action?.type)) {
+    openItinerary();
+    return itineraryRef.value.executeFromAssistant(action.type, action.args);
+  }
   if (action?.type === 'plan_trip') return tripPlannerRef.value.planFromAssistant(action.args);
-  if (action?.type === 'open_tool') mapToolsOpen.value = true;
+  if (action?.type === 'open_tool') {
+    itineraryOpen.value = false;
+    mapToolsOpen.value = true;
+  }
   if (action?.type === 'set_map_style') {
     const styleId = action.args?.styleId;
     if (!Object.prototype.hasOwnProperty.call(styleNames, styleId)) throw new Error('不支持该底图样式');
@@ -116,6 +132,18 @@ async function handleAgentQuery(action) {
 function locateWuhan() {
   mapViewerRef.value?.flyToWuhan();
 }
+
+function openItinerary() {
+  if (!cityMode.value) locateWuhan();
+  itineraryOpen.value = true;
+}
+
+function toggleMapTools() {
+  if (itineraryOpen.value) {
+    itineraryOpen.value = false;
+    mapToolsOpen.value = true;
+  } else mapToolsOpen.value = !mapToolsOpen.value;
+}
 </script>
 
 <template>
@@ -125,7 +153,8 @@ function locateWuhan() {
       :map-style="currentMapStyle"
       :enable3-d="enable3D"
       :performance-mode="performanceMode"
-      :show-tools="mapToolsOpen"
+      :show-tools="mapToolsOpen && !itineraryOpen"
+      :itinerary-day="itineraryDay"
       start-in-city
       @city-changed="handleCityChanged"
       @camera-changed="coordinates = $event"
@@ -144,9 +173,15 @@ function locateWuhan() {
     />
     <ViewControl v-if="cityMode" @view-control="handleViewControl" />
 
-    <button type="button" class="map-tools-toggle" :aria-expanded="mapToolsOpen" @click="mapToolsOpen = !mapToolsOpen">
-      <AppIcon name="layers" :size="16" />{{ mapToolsOpen ? '收起地图工具' : '地图工具' }}
-    </button>
+    <div class="map-workspace-buttons">
+      <button type="button" class="map-tools-toggle" :aria-expanded="mapToolsOpen && !itineraryOpen" @click="toggleMapTools">
+        <AppIcon name="layers" :size="16" />{{ mapToolsOpen && !itineraryOpen ? '收起地图工具' : '地图工具' }}
+      </button>
+      <button type="button" class="map-tools-toggle" :aria-expanded="itineraryOpen" @click="itineraryOpen ? itineraryOpen = false : openItinerary()">
+        <AppIcon name="route" :size="16" />多日行程
+      </button>
+    </div>
+    <TravelStudio v-show="itineraryOpen" ref="itineraryRef" @day="itineraryDay = $event" @close="itineraryOpen = false" />
 
     <QwenAssistant
       ref="assistantRef"

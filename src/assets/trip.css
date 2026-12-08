@@ -13,11 +13,15 @@
 #app .travel-workspace .brand em { color: var(--trip-green); white-space: nowrap; }
 #app .travel-workspace .view-label { left: 42%; }
 
-.map-tools-toggle {
+.map-workspace-buttons {
   position: absolute;
   z-index: 29;
   top: 82px;
   left: 20px;
+  display: flex;
+  gap: 7px;
+}
+.map-tools-toggle {
   display: inline-flex;
   align-items: center;
   min-height: 38px;
@@ -176,7 +180,8 @@
   .travel-workspace { --map-height: 49dvh; }
   #app .travel-workspace .map-wrapper { height: var(--map-height); min-height: 0; overflow: clip; }
   #app .travel-workspace .mapboxgl-ctrl-bottom-left { bottom: 4px; }
-  .map-tools-toggle { top: 70px; left: 12px; padding: 0 9px; font-size: 11px; min-height: 32px; }
+  .map-workspace-buttons { top: 70px; left: 12px; }
+  .map-tools-toggle { padding: 0 9px; font-size: 11px; min-height: 32px; }
   #app .travel-workspace .trip-panel.agent-panel { inset: var(--map-height) 0 30px; width: 100%; border-radius: 15px 15px 0 0; }
   #app .travel-workspace .trip-panel.agent-panel > header { min-height: 52px; gap: 7px; padding-inline: 12px; }
   #app .travel-workspace .trip-panel .header-title small { font-size: 10px; }
@@ -185,5 +190,5 @@
   #app .travel-workspace .map-wrapper .controls { top: 204px; max-height: calc(100% - 210px); }
 }
 @media (min-width: 621px) and (max-width: 900px) {
-  .map-tools-toggle { top: 74px; }
+  .map-workspace-buttons { top: 74px; }
 }
