@@ -121,8 +121,16 @@ async function runWorkflow(endpoint: 'confirm' | 'replace' | 'delay', args = {})
   try {
     const result = await travelApi<Partial<Plan>>(endpoint, { ...revisionBody(), ...args }, planning.signal);
     applyResult(result);
-    return { message: endpoint === 'confirm' ? '已计算路线并完成校验' : '已更新所选行程',
-      data: { ...getContext(), issues: result.issues?.filter(issue => issue.severity === 'blocking').slice(0, 6).map(issue => issue.message) } };
+    return {
+      message: endpoint === 'confirm' ? '已计算路线并完成校验' : '已更新所选行程',
+      data: {
+        ...getContext(),
+        metrics: result.metrics ?? null,
+        repairs: result.repairs?.slice(0, 6) ?? [],
+        issues: result.issues?.filter(issue => issue.severity === 'blocking').slice(0, 6).map(issue => issue.message) ?? [],
+        unverified: result.issues?.filter(issue => issue.severity === 'unverified').slice(0, 6).map(issue => issue.message) ?? []
+      }
+    };
   } catch (issue) {
     error.value = issue instanceof Error ? issue.message : '行程操作失败。';
     throw issue;

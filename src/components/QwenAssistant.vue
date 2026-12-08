@@ -24,7 +24,9 @@ const model = ref('qwen-plus');
 const input = ref('');
 const composerInput = ref(null);
 const sending = ref(false);
+const agentPhase = ref('');
 const messageList = ref(null);
+let turnCancelled = false;
 const memory = ref(loadAgentMemory());
 const welcomeMessage = { role: 'assistant', content: '你好，我是武汉城市智能体。我能记住你的地点与出行偏好，持续巡检城市数据，也可以拆解多步任务并调用地图或外部服务。' };
 function dedupeProactiveMessages(items = []) {
@@ -83,61 +85,79 @@ const actionName = action => action?.label || ({
 }[action?.type] || '执行地图操作');
 
 const isQueryAction = action => String(action?.type || '').startsWith('query_') || action?.type === 'call_external_tool';
+const isParallelSafeAction = action => isQueryAction(action) || action?.type === 'search_place';
 
 const eventLevelName = { danger: '紧急', warning: '提醒', info: '情报' };
 
-async function runActions(message, actions, completed) {
-  if (!actions.length) return [];
-  const toolResults = [];
-  for (let index = 0; index < actions.length; index += 1) {
-    const run = message.actionRuns[index];
-    const action = actions[index];
-    if (action.type === 'update_memory') {
-      run.status = 'running';
-      await nextTick();
-      try {
-        memory.value = applyProfileMemory(memory.value, action.args || {});
-        run.status = 'success';
-        run.detail = '已记住你的设置';
-        completed.add(agentActionKey(action));
-        toolResults.push({ type: action.type, ok: true, data: { profile: memoryContext(memory.value).profile } });
-      } catch (error) {
-        run.status = 'error';
-        run.detail = error?.message || '记忆更新失败';
-        toolResults.push({ type: action.type, ok: false, data: { error: run.detail } });
-      }
-      continue;
-    }
-    const executor = isQueryAction(action) ? props.queryExecutor : props.actionExecutor;
-    if (!executor) {
-      run.status = 'error';
-      run.detail = isQueryAction(action) ? '数据查询服务尚未就绪' : '地图执行器尚未就绪';
-      toolResults.push({ type: action.type, ok: false, data: { error: run.detail } });
-      continue;
-    }
+async function runSingleAction(run, action, completed) {
+  if (action.type === 'update_memory') {
     run.status = 'running';
     await nextTick();
     try {
-      const result = await executor(action);
-      if (result?.ok === false) throw new Error(result.message || '操作失败');
+      memory.value = applyProfileMemory(memory.value, action.args || {});
       run.status = 'success';
-      run.detail = result?.message || '操作完成';
+      run.detail = '已记住你的设置';
       completed.add(agentActionKey(action));
-      toolResults.push({
-        type: action.type,
-        ok: true,
-        data: result?.data || { note: result?.message || '操作完成' }
-      });
-      if (!isQueryAction(action)) {
-        memory.value = rememberAction(memory.value, action, result);
-      }
+      return { type: action.type, ok: true, data: { profile: memoryContext(memory.value).profile } };
     } catch (error) {
       run.status = 'error';
-      run.detail = error?.message || '操作失败';
-      toolResults.push({ type: action.type, ok: false, data: { error: run.detail } });
+      run.detail = error?.message || '记忆更新失败';
+      return { type: action.type, ok: false, data: { error: run.detail } };
     }
   }
-  return toolResults;
+  const executor = isQueryAction(action) ? props.queryExecutor : props.actionExecutor;
+  if (!executor) {
+    run.status = 'error';
+    run.detail = isQueryAction(action) ? '数据查询服务尚未就绪' : '地图执行器尚未就绪';
+    return { type: action.type, ok: false, data: { error: run.detail } };
+  }
+  run.status = 'running';
+  await nextTick();
+  try {
+    const result = await executor(action);
+    if (result?.ok === false) throw new Error(result.message || '操作失败');
+    run.status = 'success';
+    run.detail = result?.message || '操作完成';
+    completed.add(agentActionKey(action));
+    if (!isQueryAction(action)) {
+      memory.value = rememberAction(memory.value, action, result);
+    }
+    return {
+      type: action.type,
+      ok: true,
+      data: result?.data || { note: result?.message || '操作完成' }
+    };
+  } catch (error) {
+    run.status = 'error';
+    run.detail = error?.message || '操作失败';
+    return { type: action.type, ok: false, data: { error: run.detail } };
+  }
+}
+
+async function runActions(message, actions, completed) {
+  if (!actions.length) return [];
+  const toolResults = new Array(actions.length);
+  let index = 0;
+  while (index < actions.length) {
+    if (turnCancelled || disposed) break;
+    if (isParallelSafeAction(actions[index])) {
+      const batch = [];
+      while (index < actions.length && isParallelSafeAction(actions[index])) {
+        batch.push(index);
+        index += 1;
+      }
+      const batchResults = await Promise.all(
+        batch.map(itemIndex => runSingleAction(message.actionRuns[itemIndex], actions[itemIndex], completed))
+      );
+      batch.forEach((itemIndex, offset) => {
+        toolResults[itemIndex] = batchResults[offset];
+      });
+    } else {
+      toolResults[index] = await runSingleAction(message.actionRuns[index], actions[index], completed);
+      index += 1;
+    }
+  }
+  return toolResults.filter(Boolean);
 }
 
 async function checkStatus() {
@@ -186,6 +206,7 @@ async function postQwen(payload) {
 }
 
 const historyMessages = () => messages.value
+  .filter(message => !message.error)
   .slice(-20)
   .map(({ role, content: text }) => ({ role, content: text }));
 
@@ -230,26 +251,40 @@ function collectSources(results = []) {
     .slice(0, 10);
 }
 
+function cancelSending() {
+  if (!sending.value) return;
+  turnCancelled = true;
+  pendingRequests.forEach(controller => controller.abort());
+  pendingRequests.clear();
+  agentPhase.value = '';
+}
+
 async function send(preset = '') {
   const content = (preset || input.value).trim();
   if (!content || sending.value) return;
   input.value = '';
   messages.value.push({ role: 'user', content });
   sending.value = true;
+  turnCancelled = false;
+  agentPhase.value = '正在分析需求…';
   emit('message-sent');
   await nextTick();
   scrollToBottom();
   try {
     let gatheredSources = [];
     const completed = new Set();
+    const turnToolResults = [];
     let data = await postQwen({ messages: historyMessages(), context: buildAgentContext() });
     for (let round = 0; round < 3; round += 1) {
+      if (disposed || turnCancelled) return;
       const proposed = Array.isArray(data.actions) ? data.actions : [];
       const actions = selectAgentActions(proposed, completed);
-      if (disposed) return;
+      const replyText = proposed.length && !actions.length
+        ? (data.content || '本轮所需操作已执行，结果见上方。')
+        : data.content;
       const assistantMessage = reactive({
         role: 'assistant',
-        content: proposed.length && !actions.length ? '本轮所需操作已执行，结果见上方。' : data.content,
+        content: replyText,
         plan: Array.isArray(data.plan) ? data.plan : [],
         sources: actions.length ? [] : gatheredSources,
         actionRuns: actions.map(action => ({ label: actionName(action), status: 'pending', detail: '等待执行' }))
@@ -258,31 +293,60 @@ async function send(preset = '') {
       await nextTick();
       scrollToBottom();
       if (!actions.length) break;
+      agentPhase.value = `第 ${round + 1} 轮 · 正在执行工具…`;
       const toolResults = await runActions(assistantMessage, actions, completed);
+      if (disposed || turnCancelled) return;
+      toolResults.forEach(result => turnToolResults.push({ ...result, round: round + 1 }));
       gatheredSources = [...gatheredSources, ...collectSources(toolResults)]
         .filter((source, index, array) => array.findIndex(item => item.url === source.url) === index)
         .slice(0, 10);
-      if (round === 2) {
-        const allSucceeded = toolResults.every(result => result.ok);
-        messages.value.push({
-          role: 'assistant',
-          content: allSucceeded
-            ? '本轮地图操作与数据查询已经完成。为控制工具调用次数已自动收束；如需继续筛选地点或调整路线，可以直接告诉我。'
-            : '部分步骤暂未完成，本轮已在安全调用上限处暂停。你可以让我重试失败步骤或换一种方案。',
-          sources: gatheredSources
-        });
+      const isFinalRound = round === 2;
+      agentPhase.value = isFinalRound ? '正在汇总最终结果…' : `第 ${round + 1} 轮完成 · 正在推理下一步…`;
+      if (isFinalRound) {
+        try {
+          const summary = await postQwen({
+            messages: historyMessages(),
+            context: buildAgentContext(),
+            toolResults: turnToolResults.slice(-8),
+            finalSynthesis: true
+          });
+          if (disposed || turnCancelled) return;
+          messages.value.push({
+            role: 'assistant',
+            content: summary.content || '已完成本轮工具调用。',
+            sources: gatheredSources
+          });
+        } catch {
+          if (disposed || turnCancelled) return;
+          const allSucceeded = toolResults.every(result => result.ok);
+          messages.value.push({
+            role: 'assistant',
+            content: allSucceeded
+              ? '本轮地图操作与数据查询已经完成。为控制工具调用次数已自动收束；如需继续筛选地点或调整路线，可以直接告诉我。'
+              : '部分步骤暂未完成，本轮已在安全调用上限处暂停。你可以让我重试失败步骤或换一种方案。',
+            sources: gatheredSources
+          });
+        }
         break;
       }
       data = await postQwen({
         messages: historyMessages(),
         context: buildAgentContext(),
-        toolResults
+        toolResults: turnToolResults.slice(-8)
       });
     }
   } catch (error) {
-    if (!disposed) messages.value.push({ role: 'assistant', error: true, content: error.message });
+    if (!disposed) {
+      messages.value.push({
+        role: 'assistant',
+        error: !turnCancelled,
+        content: turnCancelled ? '已停止本次智能体执行。' : error.message
+      });
+    }
   } finally {
     sending.value = false;
+    agentPhase.value = '';
+    turnCancelled = false;
     await nextTick();
     scrollToBottom();
   }
@@ -494,7 +558,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-        <div v-if="sending" class="message assistant"><span class="avatar">Q</span><p class="thinking"><i></i><i></i><i></i></p></div>
+        <div v-if="sending" class="message assistant"><span class="avatar">Q</span><p class="thinking"><i></i><i></i><i></i><span v-if="agentPhase">{{ agentPhase }}</span></p></div>
         <div v-if="statusChecked && !configured" class="setup-note">AI 对话接口待配置：请在 <b>.env.local</b> 中补充 <b>DASHSCOPE_API_KEY</b>。主动巡检不依赖该密钥，仍会推送城市情报。</div>
           <slot name="trip" />
         </div>
@@ -502,7 +566,8 @@ onBeforeUnmount(() => {
 
       <div class="composer">
         <textarea ref="composerInput" v-model="input" rows="2" aria-label="向城市智能体提问" placeholder="例如，武汉大学到黄鹤楼最经济的路线" @keydown.enter.exact="handleComposerEnter"></textarea>
-        <button :disabled="!input.trim() || sending" aria-label="发送消息" @click="send()">↑</button>
+        <button v-if="sending" type="button" class="stop-btn" aria-label="停止执行" title="停止当前智能体执行" @click="cancelSending">■</button>
+        <button v-else :disabled="!input.trim()" aria-label="发送消息" @click="send()">↑</button>
       </div>
       <footer>
         <button class="refresh" title="立即巡检一次" aria-label="立即巡检" @click.stop="manualPoll">⟳ 立即巡检</button>
@@ -558,7 +623,8 @@ onBeforeUnmount(() => {
 .proactive-tag.danger{color:#b23f24;background:#fadbd2}
 .task-plan{margin:5px 0 0;padding:7px 8px;display:grid;gap:5px;border:1px solid #d4e9ee;border-radius:8px;background:#f8fcfd;list-style:none}.task-plan li{display:flex;align-items:flex-start;gap:6px;color:#52717c;font-size:9px;line-height:1.45}.task-plan i{width:15px;height:15px;flex:0 0 15px;display:grid;place-items:center;border-radius:50%;color:#fff;background:#25a8c6;font:normal 8px/1 Arial}
 .web-sources{margin-top:6px;padding:7px;border:1px solid #cde5eb;border-radius:9px;background:#f8fcfd}.source-heading{margin-bottom:5px;display:flex;align-items:center;justify-content:space-between;gap:6px}.source-heading>span{color:#178da8;font:7px/1 monospace;letter-spacing:.13em}.source-heading>small{color:#8a9da4;font-size:7px}.web-sources>a{padding:5px 4px;display:grid;grid-template-columns:16px 1fr 10px;align-items:center;gap:5px;color:#335d6c;text-decoration:none;border-top:1px solid #e5f0f3}.web-sources>a:first-of-type{border-top:0}.web-sources>a>i{width:15px;height:15px;display:grid;place-items:center;border-radius:50%;color:#fff;background:#29a8c8;font:normal 7px/1 Arial}.web-sources>a>span{min-width:0;display:flex;flex-direction:column;gap:2px}.web-sources a b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:8px}.web-sources a small{color:#8a9da4;font-size:7px}.web-sources a em{color:#28a4c2;font-size:9px;font-style:normal}.web-sources>a:hover b{color:#168ca9}
-.thinking{display:flex;gap:4px;padding:10px !important}
+.thinking{display:flex;align-items:center;gap:4px;padding:10px !important}
+.thinking span{margin-left:5px;color:#4f7380;font-size:10px}
 .thinking i{width:6px;height:6px;border-radius:50%;background:#8fb3c0;animation:pulse 1s infinite}
 .thinking i:nth-child(2){animation-delay:.15s}.thinking i:nth-child(3){animation-delay:.3s}
 .setup-note{padding:9px 11px;border:1px dashed #b9d6de;border-radius:9px;color:#5a7681;font-size:10px;line-height:1.7;background:#f4fafc}
@@ -579,6 +645,7 @@ onBeforeUnmount(() => {
 .composer textarea{flex:1;max-height:64px;padding:9px 11px;resize:none;border:1px solid #cfe4ea;border-radius:10px;color:#193b48;background:#fff;font-size:11px;line-height:1.6;outline:none}
 .composer textarea:focus{border-color:#29a8c8;box-shadow:0 0 0 3px rgba(41,168,200,.1)}
 .composer button{width:34px;height:34px;border:0;border-radius:10px;color:#fff;background:linear-gradient(145deg,#19b8dc,#2563eb);font-size:14px;cursor:pointer;box-shadow:0 5px 14px rgba(24,140,190,.3)}
+.composer button.stop-btn{background:linear-gradient(145deg,#ef6b52,#d9483b);font-size:11px;box-shadow:0 5px 14px rgba(217,72,59,.28)}
 .composer button:disabled{opacity:.45;cursor:not-allowed}
 footer{display:flex;align-items:center;justify-content:space-between;margin-top:9px;padding-top:8px;border-top:1px solid #e3f0f4;color:#8aa0a9;font-size:8px;letter-spacing:.03em}
 footer .refresh{border:1px solid #cfe4ea;border-radius:12px;color:#2d6a7d;background:#fff;font-size:9px;padding:3px 8px;cursor:pointer}

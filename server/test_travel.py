@@ -2,8 +2,9 @@ import unittest
 from datetime import date, time
 from unittest.mock import AsyncMock, patch
 
-from server.travel import (Day, Place, Quote, TravelRequest, WorkflowState, better_repair, budget_agent,
-                           map_agent, opening_policy, opening_windows, proposed_repair, route_cache, verify)
+from server.travel import (Day, DaySelection, ModelSchedule, Place, Quote, TravelRequest, WorkflowState,
+                           better_repair, budget_agent, classify_venue, map_agent, opening_policy, opening_windows,
+                           proposed_repair, route_cache, validate_model_schedule, verify)
 
 
 MONDAY = date(2026, 12, 7)
@@ -113,6 +114,47 @@ class ItineraryChecks(unittest.TestCase):
         self.assertFalse(better_repair(original, report("route_unknown", "unverified")))
         self.assertFalse(better_repair(original, report("sold_out", "blocking")))
         self.assertTrue(better_repair(original, {"issues": []}))
+
+    def test_opening_policy_supports_single_digit_wrap_around_and_overnight_hours(self):
+        wrap_around = place("w", "特色馆", hoursWeek="周五至周一 9:00-17:30")
+        overnight = place("n", "夜市", category="food", hoursWeek="每日 18:00~02:00")
+        self.assertEqual(opening_windows(wrap_around, MONDAY), [(540, 1050)])
+        self.assertEqual(opening_windows(wrap_around, date(2026, 12, 11)), [(540, 1050)])  # Friday
+        self.assertIsNone(opening_windows(wrap_around, date(2026, 12, 9)))  # Wednesday
+        self.assertEqual(opening_windows(overnight, MONDAY), [(1080, 1440)])
+
+    def test_classify_venue_recognizes_broader_indoor_and_outdoor_types(self):
+        self.assertEqual(classify_venue("东湖海洋世界海洋馆", "风景名胜"), "indoor")
+        self.assertEqual(classify_venue("东湖绿道", "风景名胜"), "outdoor")
+        self.assertEqual(classify_venue("琴台大剧院", "科教文化"), "indoor")
+
+    def test_budget_repair_prioritizes_live_quote_and_walking_repair_prioritizes_detour(self):
+        near_cheap = place("a", "近处景点", gcj=(114.30, 30.50), duration=120)
+        far_expensive = place("b", "远处高价景点", gcj=(114.42, 30.62), duration=45)
+        anchor_end = place("c", "终点餐厅", category="food", gcj=(114.305, 30.505))
+        day = Day(date=MONDAY, stops=[near_cheap, far_expensive, anchor_end])
+        state = WorkflowState(request=self.request, days=[day])
+        quotes = {(MONDAY, "b"): Quote(date=MONDAY, id="b", amount=320, available=True, source="ota")}
+
+        budget_days, _, _ = proposed_repair(state, [{"code": "budget_overrun", "day": None}], quotes=quotes)
+        self.assertEqual([stop.id for stop in budget_days[0].stops], ["a", "c"])
+
+        walk_days, _, _ = proposed_repair(state, [{"code": "walking_limit", "day": 1}])
+        self.assertEqual([stop.id for stop in walk_days[0].stops], ["a", "c"])
+
+    def test_validate_model_schedule_reports_specific_errors(self):
+        a1 = place("a1", "景点1")
+        f1 = place("f1", "餐厅1", category="food")
+        h1 = place("h1", "酒店1", category="hotel")
+        by_id = {p.id: p for p in (a1, f1, h1)}
+        req = TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=1)
+        bad = ModelSchedule(days=[
+            DaySelection(theme="D1", attractions=["a1"], meals=["f1"], hotel=None),
+            DaySelection(theme="D2", attractions=["a1"], meals=["f1"], hotel=None),
+        ])
+        selection, err = validate_model_schedule(bad, req, by_id)
+        self.assertIsNone(selection)
+        self.assertIn("重复", err)
 
 
 class TransitDepartureTests(unittest.IsolatedAsyncioTestCase):
