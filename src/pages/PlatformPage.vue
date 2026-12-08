@@ -22,6 +22,7 @@ const assistantRef = ref(null);
 const itineraryRef = ref(null);
 const itineraryOpen = ref(false);
 const itineraryDay = ref(null);
+const itineraryMapActive = ref(false);
 
 const currentMapStyle = ref('standard');
 const enable3D = ref(true);
@@ -74,6 +75,10 @@ function handleCityChanged(city) {
   if (inCity !== cityMode.value) mapToolsOpen.value = inCity;
   cityMode.value = inCity;
   if (city) currentCity.value = city;
+  else {
+    itineraryMapActive.value = false;
+    itineraryOpen.value = false;
+  }
 }
 
 function handleViewControl(config) {
@@ -110,6 +115,7 @@ async function handleAgentAction(action) {
   if (action?.type === 'plan_trip') return tripPlannerRef.value.planFromAssistant(action.args);
   if (action?.type === 'open_tool') {
     itineraryOpen.value = false;
+    itineraryMapActive.value = false;
     mapToolsOpen.value = true;
   }
   if (action?.type === 'set_map_style') {
@@ -135,14 +141,23 @@ function locateWuhan() {
 
 function openItinerary() {
   if (!cityMode.value) locateWuhan();
+  itineraryMapActive.value = true;
   itineraryOpen.value = true;
+}
+
+function activateRouteMap() {
+  itineraryMapActive.value = false;
+  itineraryOpen.value = false;
 }
 
 function toggleMapTools() {
   if (itineraryOpen.value) {
-    itineraryOpen.value = false;
+    activateRouteMap();
     mapToolsOpen.value = true;
-  } else mapToolsOpen.value = !mapToolsOpen.value;
+  } else {
+    mapToolsOpen.value = !mapToolsOpen.value;
+    if (mapToolsOpen.value) itineraryMapActive.value = false;
+  }
 }
 </script>
 
@@ -154,11 +169,13 @@ function toggleMapTools() {
       :enable3-d="enable3D"
       :performance-mode="performanceMode"
       :show-tools="mapToolsOpen && !itineraryOpen"
-      :itinerary-day="itineraryDay"
+      :itinerary-day="itineraryMapActive ? itineraryDay : null"
+      :itinerary-map-active="itineraryMapActive"
       start-in-city
       @city-changed="handleCityChanged"
       @camera-changed="coordinates = $event"
       @trip-replaced="tripPlannerRef?.clearTrip()"
+      @route-shown="activateRouteMap"
       @request-detail="performanceMode = false; savePerformanceMode(false)"
     />
 

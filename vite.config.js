@@ -17,6 +17,7 @@ const DEFAULT_EXTERNAL_TOOLS = [
 
 const clampText = (value, length = 80) => typeof value === 'string' ? value.trim().slice(0, length) : ''
 const tripMetric = value => Number.isFinite(value) && value >= 0 ? value : null
+const isClockTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)
 
 function sanitiseTripContext(trip) {
   if (!trip || typeof trip !== 'object' || !Array.isArray(trip.options) || !trip.options.length) return null
@@ -131,6 +132,8 @@ function normaliseAgentAction(action, userRequest, itinerary) {
     const startDate = clampText(args.startDate, 10)
     const days = args.days
     const travelers = args.travelers
+    const dailyStart = clampText(args.dailyStart, 5)
+    const dailyEnd = clampText(args.dailyEnd, 5)
     if (city.length < 2 || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !Number.isInteger(days) || days < 1 || days > 5 ||
       !Number.isInteger(travelers) || travelers < 1 || travelers > 12 ||
       !['relaxed', 'moderate', 'busy'].includes(args.pace) || typeof args.origin !== 'string' ||
@@ -139,6 +142,10 @@ function normaliseAgentAction(action, userRequest, itinerary) {
       city, days, travelers, pace: args.pace, preferences: clampText(args.preferences, 240), origin: clampText(args.origin, 70),
       startDate,
       budget: args.budget,
+      ...(isClockTime(dailyStart) && { dailyStart }),
+      ...(isClockTime(dailyEnd) && { dailyEnd }),
+      ...(Number.isFinite(args.transportReserve) && args.transportReserve >= 0 &&
+        args.transportReserve <= 100000 && { transportReserve: args.transportReserve }),
       exclusions: Array.isArray(args.exclusions) ? args.exclusions.map(value => clampText(value, 30)).filter(Boolean).slice(0, 8) : [],
       maxWalkingMinutes: Number.isInteger(args.maxWalkingMinutes) && args.maxWalkingMinutes >= 10 && args.maxWalkingMinutes <= 960 ? args.maxWalkingMinutes : null,
       transport: ['driving', 'transit'].includes(args.transport) ? args.transport : 'walking'
@@ -160,7 +167,7 @@ function normaliseAgentAction(action, userRequest, itinerary) {
       return { ...base, args: { revision: itinerary.revision, day, placeId, keyword } }
     }
     const startAt = clampText(args.startAt, 5)
-    if (itinerary.phase !== 'confirmed' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startAt)) return null
+    if (itinerary.phase !== 'confirmed' || !isClockTime(startAt)) return null
     const completed = args.completed
     if (completed !== undefined && (!Number.isInteger(completed) || completed < schedule.locked || completed > schedule.stops.length)) return null
     return { ...base, args: { revision: itinerary.revision, day, startAt, completed } }
@@ -247,9 +254,9 @@ const CITY_AGENT_SYSTEM_PROMPT = `你是武汉城市智能体。你可以直接�
 - navigate：用于有明确驾车途经点的多站路线或当前地图中心定位路线，args={"origin":"起点","destination":"终点","waypoints":["途经点"],"mode":"driving|transit|walking|bicycling"}。transit 表示公交和地铁综合出行；途经点目前仅驾车支持。
 - search_place：搜索真实地点作为后续步骤依据，args={"query":"加油站","near":"可选参考地点"}。
 - open_tool：只在用户明确要求打开地图工具时使用，args={"tool":"route|draw"}。不需要为了执行 plan_trip 打开地图工具。
-- plan_itinerary：仅生成多日旅游骨架。先追问缺失的目的地、日期、天数、人数、团队预算、旅行节奏和首日市内出发地，可从对话历史提取。args={"city":"武汉市","startDate":"YYYY-MM-DD","days":2,"travelers":1,"preferences":"主题","budget":800,"pace":"relaxed|moderate|busy","origin":"地点","transport":"walking|driving|transit","exclusions":["明确排除的地点关键词"],"maxWalkingMinutes":120}。用户明确不限预算时 budget=null；用户确认从首个景点开始时 origin=""。跨城段交通单独说明范围。信息不足时只提问，actions 为空。
+- plan_itinerary：仅生成多日旅游骨架。先追问缺失的目的地、日期、天数、人数、团队预算、旅行节奏和首日市内出发地，可从对话历史提取。args={"city":"武汉市","startDate":"YYYY-MM-DD","days":2,"travelers":1,"preferences":"主题","budget":800,"pace":"relaxed|moderate|busy","origin":"地点","transport":"walking|driving|transit","exclusions":["明确排除的地点关键词"],"maxWalkingMinutes":120}。用户明确给出每天开始及结束时间时填写 dailyStart/dailyEnd（HH:mm），明确给出团队每日交通预留时填写 transportReserve（元）。用户不限预算时 budget=null，从首个景点开始时 origin=""。跨城段交通单独说明范围。信息不足时只提问，actions 为空。
 - confirm_itinerary：当前 itinerary.phase=draft 且用户明确同意此骨架时，才调用计算并校验；args={}。
-- replace_itinerary_stop：局部更换地点，引用当前 itinerary 中的日期序号和地点 ID。args={"day":1,"placeId":"当前地点ID","keyword":"新地点或区域关键词"}。存在多个可能目标时先澄清。用户在工作台手动更新的 itinerary 优先于聊天历史。
+- replace_itinerary_stop：局部更换地点，引用当前 itinerary 中的日期序号和地点 ID。args={"day":1,"placeId":"当前地点ID","keyword":"新地点或区域关键词"}。每批只执行一项行程写操作，等待结果回传后再处理下一项。存在多个可能目标时先澄清。工作台当前行程优先于聊天历史。
 - delay_itinerary：调整已确认行程的当日剩余部分。args={"day":1,"startAt":"11:00","completed":2}。只从用户明确提供的信息提取完成站点数，未提供时省略并沿用已有锁定数；缺少日期或时间时询问。
 - clear_route：清除当前路线。
 - update_memory：保存用户主动告知的画像，args 可包含 name、home、work、placeName、placeAddress、preferredMode、careWeather、careAirQuality、careRestriction。只有用户明确表达“记住/我家/我公司/我偏好”等信息时使用。
@@ -709,8 +716,9 @@ function amapProxy(env) {
 
     const query = new URLSearchParams(requestUrl.search)
     query.set('key', amapKey)
+    query.sort()
     const targetUrl = `${amapBase}${upstreamPath}?${query.toString()}`
-    const ttl = upstreamPath.startsWith('/v3/place/') ? 120000 : upstreamPath.startsWith('/v3/weather/') ? 300000 : 0
+    const ttl = /^\/v[35]\/place\//.test(upstreamPath) ? 120000 : upstreamPath.startsWith('/v3/weather/') ? 300000 : 0
     const cached = cache.get(targetUrl)
     if (ttl && cached && Date.now() - cached.at < ttl) return sendJson(res, 200, cached.data)
     const controller = new AbortController()

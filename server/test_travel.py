@@ -1,7 +1,9 @@
 import unittest
 from datetime import date, time
+from unittest.mock import AsyncMock, patch
 
-from server.travel import Day, Place, Quote, TravelRequest, WorkflowState, budget_agent, opening_windows, proposed_repair, verify
+from server.travel import (Day, Place, Quote, TravelRequest, WorkflowState, better_repair, budget_agent,
+                           map_agent, opening_policy, opening_windows, proposed_repair, route_cache, verify)
 
 
 MONDAY = date(2026, 12, 7)
@@ -72,3 +74,55 @@ class ItineraryChecks(unittest.TestCase):
         self.assertTrue(timing[0][0]["completed"])
         self.assertEqual(timing[0][1]["start"], 675)
         self.assertNotIn("time_overrun", {item["code"] for item in issues})
+
+    def test_last_admission_has_a_cutoff_instead_of_full_day_closure(self):
+        museum = place("visit", "展览馆", duration=20, hoursDate=MONDAY, hoursToday="09:00-17:00，闭馆前30分钟停止入场")
+        self.assertEqual(opening_policy(museum, MONDAY), ([(540, 1020)], None, 30))
+        day = Day(date=MONDAY, stops=[museum], startAt=time(16, 35))
+        budget = budget_agent(self.request, [day], [[]], {})
+        issues, _ = verify(self.request, [day], [[]], self.weather, budget, {})
+        self.assertIn("opening_conflict", {item["code"] for item in issues})
+        self.assertNotIn("closed", {item["code"] for item in issues})
+
+    def test_transit_fare_is_scaled_by_passengers_but_driving_toll_is_not(self):
+        day = Day(date=MONDAY, stops=[place("a", "景点", cost=0)])
+        legs = [[{"toll": 4}, {"toll": None}]]
+        transit = budget_agent(self.request.model_copy(update={"transport": "transit"}), [day], legs, {})
+        driving = budget_agent(self.request.model_copy(update={"transport": "driving"}), [day], legs, {})
+        self.assertEqual(transit["breakdown"]["toll"], 8)
+        self.assertEqual(transit["daily"], [8])
+        self.assertEqual(transit["unknownTolls"], 1)
+        self.assertEqual(driving["breakdown"]["toll"], 4)
+
+    def test_repair_pins_manual_choices_and_tries_unattempted_verified_candidates(self):
+        kept = place("keep", "已选景点")
+        closed = place("closed", "闭馆展览馆")
+        unknown = place("unknown", "营业时间未知")
+        closest = place("closest", "附近博物馆", hoursWeek="每日 09:00-17:00")
+        alternate = place("alternate", "备选博物馆", hoursWeek="每日 09:00-17:00", gcj=(114.4, 30.5))
+        day = Day(date=MONDAY, stops=[kept, closed], pinned=["keep"])
+        state = WorkflowState(request=self.request, days=[day], candidates=[unknown, closest, alternate])
+        issues = [{"code": "closed", "day": 1, "stopId": stop.id} for stop in day.stops]
+        days, _, _ = proposed_repair(state, issues, attempted={(("keep", "closest"),)})
+        self.assertEqual([stop.id for stop in days[0].stops], ["keep", "alternate"])
+
+    def test_repair_cannot_hide_a_conflict_by_replacing_it_with_unknown_data(self):
+        report = lambda code, severity: {"issues": [{"code": code, "day": 1, "stopId": "a",
+                                                       "severity": severity, "amount": 0}]}
+        original = report("closed", "blocking")
+        self.assertFalse(better_repair(original, report("route_unknown", "unverified")))
+        self.assertFalse(better_repair(original, report("sold_out", "blocking")))
+        self.assertTrue(better_repair(original, {"issues": []}))
+
+
+class TransitDepartureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_delay_supplies_new_time_only_to_first_remaining_leg(self):
+        route_cache.clear()
+        request = TravelRequest(city="武汉市", startDate=MONDAY, days=1, travelers=1, transport="transit")
+        stops = [place(str(i), f"站点{i}", gcj=(114 + .01 * i, 30)) for i in range(3)]
+        day = Day(date=MONDAY, stops=stops, locked=1, startAt=time(11))
+        provider = AsyncMock(return_value={"route": {"transits": [{"cost": {"duration": 600, "transit_fee": "3"},
+                                                                  "walking_distance": "300", "segments": []}]}})
+        with patch("server.travel.amap", provider):
+            await map_agent(None, [day], request)
+        self.assertEqual([call.kwargs.get("time") for call in provider.await_args_list], ["11-00", None])

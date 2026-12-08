@@ -69,13 +69,17 @@ class Day(BaseModel):
     stops: list[Place] = Field(max_length=7)
     theme: str = Field(default="", max_length=60)
     locked: int = Field(default=0, ge=0, le=7)
+    pinned: list[str] = Field(default_factory=list, max_length=7)
     startAt: time | None = None
     departure: Place | None = None
 
     @model_validator(mode="after")
     def validate_stops(self):
-        if self.locked > len(self.stops) or len({stop.id for stop in self.stops}) != len(self.stops):
+        ids = {stop.id for stop in self.stops}
+        if self.locked > len(self.stops) or len(ids) != len(self.stops):
             raise ValueError("已完成站点或重复地点无效")
+        if len(set(self.pinned)) != len(self.pinned) or not set(self.pinned) <= ids:
+            raise ValueError("需保留的地点不属于当前日期")
         return self
 
 
@@ -335,8 +339,8 @@ async def schedule_agent(client, request, places, weather, guides):
     return list(fallback_schedule(request, places)), "按距离编排"
 
 
-def shortest_attraction_order(stops, departure=None):
-    positions = [index for index, stop in enumerate(stops) if stop.category == "attraction"]
+def shortest_attraction_order(stops, departure=None, pinned=()):
+    positions = [index for index, stop in enumerate(stops) if stop.category == "attraction" and stop.id not in pinned]
     if not 2 <= len(positions) <= 4:
         return stops
     best, distance = stops, float("inf")
@@ -391,10 +395,10 @@ async def map_agent(client, days, request):
     tasks = {}
     mode = request.transport
 
-    async def segment(start_place, end_place, day):
+    async def segment(start_place, end_place, day, departure_time):
         start, end = start_place.gcj, end_place.gcj
         city_code = start_place.cityCode or end_place.cityCode or ("027" if "武汉" in request.city else "")
-        key = mode, city_code, day if mode == "transit" else None, request.pace, start, end
+        key = mode, city_code, end_place.cityCode, day if mode == "transit" else None, departure_time, request.pace, start, end
         cached = route_cache.get(key)
         if cached and monotonic() - cached[0] < 300:
             return cached[1]
@@ -409,6 +413,8 @@ async def map_agent(client, days, request):
                     raise ProviderError("公交规划缺少城市编码。")
                 params.update(city1=city_code, city2=end_place.cityCode or city_code,
                               date=day.isoformat(), strategy="3" if request.pace == "relaxed" else "0")
+                if departure_time:
+                    params.update(time=departure_time, nightflag="1")
             endpoint = "transit/integrated" if mode == "transit" else mode
             data = await amap(client, f"/v5/direction/{endpoint}", **params)
             if mode == "transit":
@@ -456,10 +462,15 @@ async def map_agent(client, days, request):
     for day in days:
         group = []
         path = [day.departure, *day.stops] if day.departure and day.stops else day.stops
-        for start, end in zip(path, path[1:]):
-            key = (day.date if mode == "transit" else None, start.gcj, end.gcj)
+        offset = int(bool(day.departure and day.stops))
+        for index, (start, end) in enumerate(zip(path, path[1:])):
+            destination_index = index + 1 - offset
+            departure_time = (day.startAt or request.dailyStart).strftime("%H-%M") if (
+                mode == "transit" and destination_index == day.locked
+            ) else None
+            key = (day.date if mode == "transit" else None, departure_time, start.gcj, end.gcj)
             if key not in tasks:
-                tasks[key] = asyncio.create_task(segment(start, end, day.date))
+                tasks[key] = asyncio.create_task(segment(start, end, day.date, departure_time))
             group.append(tasks[key])
         groups.append(group)
     await asyncio.gather(*tasks.values())
@@ -552,7 +563,9 @@ def budget_agent(request, days, legs, quotes):
             provenance[source] += amount * request.travelers
         for kind in subtotal:
             categories[kind] += subtotal[kind]
-        toll = sum(leg["toll"] or 0 for leg in segments)
+        # Amap returns a per-passenger transit fare and a per-vehicle driving toll.
+        fare_multiplier = request.travelers if request.transport == "transit" else 1
+        toll = sum(leg["toll"] or 0 for leg in segments) * fare_multiplier
         unknown += sum(leg["toll"] is None for leg in segments)
         tolls += toll
         reserves += request.transportReserve
@@ -576,7 +589,12 @@ def minutes_of(value):
     return value.hour * 60 + value.minute
 
 
-def opening_windows(place, day):
+CLOSED = re.compile(r"(?:闭馆|休息|暂停营业|不开放|不营业|关闭)(?:[。；;,，\s]|$)")
+ADMISSION_AT = re.compile(r"([01]\d|2[0-3]):([0-5]\d)\s*(?:起)?(?:停止|暂停)入场")
+ADMISSION_BEFORE = re.compile(r"(?:闭馆|关门|闭园|停止营业)前\s*(\d{1,3})\s*分钟\s*(?:停止|暂停)入场")
+
+
+def opening_policy(place, day):
     today = place.hoursToday if place.hoursDate == day else ""
     weekly = place.hoursWeek.strip().replace("星期", "周").replace("周天", "周日")
     matching = []
@@ -597,11 +615,15 @@ def opening_windows(place, day):
             elif "周" + weekday in part:
                 matching.append(part)
     if not matching:
-        return None
-    if any(re.search("休息|闭馆|暂停营业|不开放|不营业|关闭", text) for text in matching):
-        return []
+        return None, None, 0
+    if any(CLOSED.search(text) for text in matching):
+        return [], None, 0
+    admission = [int(hour) * 60 + int(minute) for text in matching for hour, minute in ADMISSION_AT.findall(text)]
+    before_close = [int(minutes) for text in matching for minutes in ADMISSION_BEFORE.findall(text)]
+    cutoff = min(admission, default=None)
+    reserve = max(before_close, default=0)
     if any(re.search("全天|24小时", text) for text in matching):
-        return [(0, 1440)]
+        return [(0, 1440)], cutoff, reserve
     pairs = []
     for text in matching:
         for start_h, start_m, end_h, end_m in TIME_PAIR.findall(text):
@@ -609,7 +631,19 @@ def opening_windows(place, day):
             end = int(end_h) * 60 + int(end_m)
             if start < end <= 1440:
                 pairs.append((start, end))
-    return sorted(pairs) or None
+    return sorted(pairs) or None, cutoff, reserve
+
+
+def opening_windows(place, day):
+    return opening_policy(place, day)[0]
+
+
+def next_admission(windows, position, duration, cutoff, reserve):
+    for start, end in windows:
+        arrival = max(position, start)
+        if arrival <= end - reserve and (cutoff is None or arrival <= cutoff) and arrival + duration <= end:
+            return arrival
+    return None
 
 
 def verify(request, days, legs, weather, budget, quotes):
@@ -650,13 +684,13 @@ def verify(request, days, legs, weather, budget, quotes):
             if excluded(place, request):
                 issue("excluded", "blocking", f"第 {index} 天的{place.name}命中排除项。", index, place)
             stays = place.duration or DWELL[place.category]
-            windows = opening_windows(place, day.date) if place.category != "hotel" else [(0, 1440)]
+            windows, cutoff, reserve = opening_policy(place, day.date) if place.category != "hotel" else ([(0, 1440)], None, 0)
             if windows is None:
                 issue("hours_unknown", "unverified", f"{place.name}缺少可核验的当日营业时间。", index, place)
             elif windows == []:
                 issue("closed", "blocking", f"{place.name}在行程日期闭馆或休业。", index, place)
             elif trusted_time:
-                arrival = next((max(position, start) for start, end in windows if max(position, start) + stays <= end), None)
+                arrival = next_admission(windows, position, stays, cutoff, reserve)
                 if arrival is None:
                     issue("opening_conflict", "blocking", f"{place.name}的到达时段与营业时间冲突。", index, place)
                 else:
@@ -682,9 +716,12 @@ def verify(request, days, legs, weather, budget, quotes):
             issue("walking_limit", "blocking", f"第 {index} 天已知步行时间超出上限 {walk - walking_limit} 分钟。", index, amount=walk - walking_limit)
         remaining = day.stops[day.locked:]
         if len(remaining) >= 3:
-            optimized = shortest_attraction_order(remaining, day.stops[day.locked - 1] if day.locked else day.departure)
-            actual = sum(metres_between(a.gcj, b.gcj) for a, b in zip(remaining, remaining[1:]))
-            minimum = sum(metres_between(a.gcj, b.gcj) for a, b in zip(optimized, optimized[1:]))
+            anchor = day.stops[day.locked - 1] if day.locked else day.departure
+            optimized = shortest_attraction_order(remaining, anchor, day.pinned)
+            original_path = [anchor, *remaining] if anchor else remaining
+            improved_path = [anchor, *optimized] if anchor else optimized
+            actual = sum(metres_between(a.gcj, b.gcj) for a, b in zip(original_path, original_path[1:]))
+            minimum = sum(metres_between(a.gcj, b.gcj) for a, b in zip(improved_path, improved_path[1:]))
             if actual > minimum + 1200 and actual > minimum * 1.25:
                 issue("backtrack", "advisory", f"第 {index} 天存在可能的空间折返，可调整站点顺序。", index, amount=actual - minimum)
         rows.append(schedule)
@@ -744,47 +781,84 @@ async def evaluate(client, state):
             "weather": list(state.weather.values())}
 
 
-def proposed_repair(state, issues, restricted_day=None):
-    candidate_days = state.days.copy()
-    occupied = {place.id for day in candidate_days for place in day.stops}
+def stop_sequence(days):
+    return tuple(tuple(place.id for place in day.stops) for day in days)
+
+
+def proposed_repair(state, issues, restricted_day=None, attempted=()):
+    occupied = {place.id for day in state.days for place in day.stops}
     for finding in issues:
         code, index = finding["code"], finding["day"]
         if code == "budget_overrun" and not restricted_day:
-            indices = range(len(candidate_days))
+            indices = range(len(state.days))
         elif index and (restricted_day is None or restricted_day == index):
             indices = [index - 1]
         else:
             continue
         for number in indices:
-            day = candidate_days[number]
-            stops = day.stops.copy()
+            day = state.days[number]
+            stops = day.stops
+            changes = []
             if code in {"weather_outdoor", "closed", "opening_conflict", "sold_out", "excluded"}:
-                position = next((i for i, place in enumerate(stops) if i >= day.locked and place.id == finding["stopId"]), None)
+                position = next((i for i, place in enumerate(stops)
+                                 if i >= day.locked and place.id not in day.pinned and place.id == finding["stopId"]), None)
                 if position is None:
                     continue
                 old = stops[position]
-                options = [place for place in state.candidates if place.id not in occupied and place.category == old.category
-                           and not excluded(place, state.request) and opening_windows(place, day.date) != []
-                           and (code != "weather_outdoor" or place.venue == "indoor")]
-                if options:
-                    stops[position] = closest(old.gcj, options)
+                options = []
+                for place in state.candidates:
+                    if place.id in occupied or place.category != old.category or excluded(place, state.request):
+                        continue
+                    if code == "weather_outdoor" and place.venue != "indoor":
+                        continue
+                    windows = opening_windows(place, day.date)
+                    if windows == [] or (windows is None and code in {"closed", "opening_conflict"}):
+                        continue
+                    options.append(place)
+                options.sort(key=lambda place: metres_between(old.gcj, place.gcj))
+                changes = [stops[:position] + [option] + stops[position + 1:] for option in options]
             elif code in {"time_overrun", "walking_limit", "budget_overrun"}:
-                removable = [i for i, place in enumerate(stops) if i >= day.locked and place.category != "hotel"
+                removable = [i for i, place in enumerate(stops)
+                             if i >= day.locked and place.id not in day.pinned and place.category != "hotel"
                              and sum(other.category == place.category for other in stops) > 1]
-                if removable:
-                    stops.pop(max(removable, key=lambda i: DWELL[stops[i].category]))
+                if code == "budget_overrun":
+                    removable.sort(key=lambda i: stops[i].cost if stops[i].cost is not None else DEFAULT_COST[stops[i].category], reverse=True)
+                else:
+                    removable.sort(key=lambda i: stops[i].duration or DWELL[stops[i].category], reverse=True)
+                changes = [stops[:i] + stops[i + 1:] for i in removable]
             elif code == "backtrack":
-                stops = stops[:day.locked] + shortest_attraction_order(stops[day.locked:],
-                          stops[day.locked - 1] if day.locked else day.departure)
-            if stops != day.stops:
-                candidate_days[number] = day.model_copy(update={"stops": stops})
-                return candidate_days, number + 1, code
+                changes = [stops[:day.locked] + shortest_attraction_order(stops[day.locked:],
+                            stops[day.locked - 1] if day.locked else day.departure, day.pinned)]
+            for revised in changes:
+                if revised == stops:
+                    continue
+                candidate_days = state.days.copy()
+                candidate_days[number] = day.model_copy(update={"stops": revised})
+                if stop_sequence(candidate_days) not in attempted:
+                    return candidate_days, number + 1, code
     return None
 
 
 def score(result):
     blocking = [item for item in result["issues"] if item["severity"] == "blocking"]
-    return len(blocking), sum(item["amount"] for item in blocking), sum(item["code"] == "backtrack" for item in result["issues"])
+    return (len(blocking), *(sum(item["amount"] for item in blocking if item["code"] == code)
+                             for code in ("time_overrun", "walking_limit", "budget_overrun")),
+            sum(item["code"] == "backtrack" for item in result["issues"]))
+
+
+def better_repair(previous, revised):
+    def by_issue(report):
+        return {(item["code"], item["day"], item["stopId"]): item["amount"] for item in report["issues"]
+                if item["severity"] == "blocking"}
+
+    old_blocks, new_blocks = by_issue(previous), by_issue(revised)
+    if any(key not in old_blocks or amount > old_blocks[key] for key, amount in new_blocks.items()):
+        return False
+    # Do not exchange a known conflict for missing travel or admission data.
+    for code in ("route_unknown", "walking_unknown", "hours_unknown"):
+        if sum(item["code"] == code for item in revised["issues"]) > sum(item["code"] == code for item in previous["issues"]):
+            return False
+    return score(revised) < score(previous)
 
 
 async def confirm(client, state, repair=False, restricted_day=None):
@@ -795,17 +869,19 @@ async def confirm(client, state, repair=False, restricted_day=None):
     trace(state, "酒旅与票务智能体", "按日期核对报价、库存及预约要求" if os.getenv("TRAVEL_INVENTORY_URL")
           else "门票与住宿采用参考价，库存和预约状态待核实")
     repairs = []
+    attempted = {stop_sequence(state.days)}
     if repair:
         for _ in range(2):
-            proposal = proposed_repair(state, result["issues"], restricted_day)
+            proposal = proposed_repair(state, result["issues"], restricted_day, attempted)
             if proposal is None:
                 break
             old_days = state.days
             state.days, day, reason = proposal
+            attempted.add(stop_sequence(state.days))
             updated = await evaluate(client, state)
-            if score(updated) >= score(result):
+            if not better_repair(result, updated):
                 state.days = old_days
-                break
+                continue
             result = updated
             before = {place.id: place.name for place in old_days[day-1].stops}
             after = {place.id: place.name for place in state.days[day-1].stops}
@@ -919,7 +995,8 @@ async def replace_stop(revision: ReplaceRequest):
             raise HTTPException(422, "未找到满足条件的替代地点，请尝试更具体的关键词。")
         stops = list(day.stops)
         stops[position] = replacement
-        state.days[revision.day - 1] = day.model_copy(update={"stops": stops})
+        pinned = [mark for mark in day.pinned if mark != old.id] + [replacement.id]
+        state.days[revision.day - 1] = day.model_copy(update={"stops": stops, "pinned": pinned})
         trace(state, "地点调研智能体", f"{old.name}更新为{replacement.name}")
         if not revision.confirmed:
             return {"days": [{**item.model_dump(mode="json"), "legs": []} for item in carry_departures(state.days)],

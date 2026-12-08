@@ -12,7 +12,8 @@
       <div v-show="toolTab === 'route'">
         <TrafficCondition :map="map" />
         <MobilityPoiLayer ref="mobilityPoiRef" :map="map" :active="isInCityView" />
-        <RouteNavigator ref="routeNavigatorRef" :map="map" :active="showTools && toolTab === 'route'" @trip-replaced="emit('trip-replaced')" />
+        <RouteNavigator ref="routeNavigatorRef" :map="map" :active="showTools && toolTab === 'route'"
+          :show-on-map="!itineraryMapActive" @trip-replaced="emit('trip-replaced')" @route-shown="emit('route-shown')" />
       </div>
       <MapDrawingTools v-if="drawingToolsMounted" v-show="toolTab === 'draw'" :map="map" :active="showTools && toolTab === 'draw'" />
       </div>
@@ -58,10 +59,11 @@ const props = defineProps({
   performanceMode: { type: Boolean, default: true },
   showTools: { type: Boolean, default: true },
   itineraryDay: { type: Object, default: null },
+  itineraryMapActive: { type: Boolean, default: false },
   startInCity: { type: Boolean, default: false }
 });
 
-const emit = defineEmits(['city-changed', 'three-d-ready', 'camera-changed', 'request-detail', 'trip-replaced']);
+const emit = defineEmits(['city-changed', 'three-d-ready', 'camera-changed', 'request-detail', 'trip-replaced', 'route-shown']);
 
 // WebGL 实例内部有大量可变对象，不应被 Vue 递归代理。
 const map = shallowRef(null);
@@ -87,7 +89,7 @@ function syncItinerary() {
   const day = isInCityView.value ? props.itineraryDay : null;
   itineraryData = itineraryGeoJSON(day);
   setItineraryLayers(map.value, itineraryData);
-  const key = day ? [day.date, ...day.stops.map(stop => stop.id)].join('|') : '';
+  const key = day ? [day.date, day.departure?.id || '', ...day.stops.map(stop => stop.id)].join('|') : '';
   const zoomToDay = key !== itineraryKey && day?.stops.length;
   itineraryKey = key;
   if (zoomToDay && map.value) {
@@ -99,7 +101,7 @@ function syncItinerary() {
     map.value.fitBounds(bounds, { maxZoom: 15, pitch: 0, bearing: 0, duration: 600 });
   }
 }
-watch(() => props.itineraryDay, syncItinerary);
+watch([() => props.itineraryDay, isInCityView], syncItinerary);
 watch(isInCityView, (inCity) => {
   if (inCity) toolsCollapsed.value = false;
 });
@@ -319,8 +321,6 @@ const backToGlobe = () => {
     isInCityView.value = false;
     selectedCity.value = '';
     emit('city-changed', '');
-    itineraryData = itineraryGeoJSON(null);
-    setItineraryLayers(map.value, itineraryData);
     globeEndHandler = null;
     configure3D();
   };
@@ -445,7 +445,7 @@ async function executeAgentAction(action) {
       return { message: `已打开${args.tool === 'draw' ? '智能绘图' : '路径导航'}工具` };
     case 'clear_route':
       toolTab.value = 'route';
-      routeNavigatorRef.value?.clearRoute?.();
+      routeNavigatorRef.value?.clearRoute?.({ notifyTrip: false });
       emit('trip-replaced');
       return { message: '已清除当前路线' };
     default:

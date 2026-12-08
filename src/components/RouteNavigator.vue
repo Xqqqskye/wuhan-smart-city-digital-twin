@@ -6,9 +6,10 @@ import { parseRoutePrice, routePriceLabel } from '@/utils/tripPlanning';
 
 const props = defineProps({
   map: { type: Object, default: null },
-  active: { type: Boolean, default: true }
+  active: { type: Boolean, default: true },
+  showOnMap: { type: Boolean, default: true }
 });
-const emit = defineEmits(['trip-replaced']);
+const emit = defineEmits(['trip-replaced', 'route-shown']);
 
 const profiles = [
   { id: 'driving', label: '驾车', icon: '↗' },
@@ -375,6 +376,7 @@ function setMarker(type, coordinates) {
   } else {
     marker.setLngLat(coordinates);
   }
+  marker.getElement().style.visibility = props.showOnMap ? '' : 'hidden';
 }
 
 function beginPick(type) {
@@ -448,7 +450,7 @@ function ensureRouteLayers() {
     boundMap.addLayer({
       id: routeLayerIds[0], type: 'line', source: routeSourceId,
       filter: ['==', ['get', 'primary'], 0],
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      layout: { 'line-cap': 'round', 'line-join': 'round', visibility: props.showOnMap ? 'visible' : 'none' },
       paint: { 'line-color': '#78909c', 'line-width': 5, 'line-opacity': .62 }
     });
   }
@@ -456,9 +458,21 @@ function ensureRouteLayers() {
     boundMap.addLayer({
       id: routeLayerIds[1], type: 'line', source: routeSourceId,
       filter: ['==', ['get', 'primary'], 1],
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      layout: { 'line-cap': 'round', 'line-join': 'round', visibility: props.showOnMap ? 'visible' : 'none' },
       paint: { 'line-color': '#08c4e8', 'line-width': 7, 'line-opacity': .96 }
     });
+  }
+}
+
+function syncRouteVisibility() {
+  const visibility = props.showOnMap ? 'visible' : 'none';
+  for (const id of routeLayerIds) {
+    if (boundMap?.getLayer(id) && boundMap.getLayoutProperty(id, 'visibility') !== visibility) {
+      boundMap.setLayoutProperty(id, 'visibility', visibility);
+    }
+  }
+  for (const marker of [originMarker, destinationMarker]) {
+    if (marker) marker.getElement().style.visibility = props.showOnMap ? '' : 'hidden';
   }
 }
 
@@ -474,6 +488,7 @@ function restoreRouteLayers() {
 function fitSelectedRoute() {
   const coordinates = selectedSummary.value?.geometry?.coordinates;
   if (!boundMap || !coordinates?.length) return;
+  emit('route-shown');
   const bounds = coordinates.reduce(
     (box, coordinate) => box.extend(coordinate),
     new mapboxgl.LngLatBounds(coordinates[0], coordinates[0])
@@ -522,7 +537,6 @@ async function requestRoute() {
       : parseRoadRoutes(route, profile.value);
     if (!routes.value.length) throw new Error('暂未找到可用路线');
     selectedRoute.value = 0;
-    ensureRouteLayers();
     updateRouteData();
     fitSelectedRoute();
     return {
@@ -715,6 +729,7 @@ function attachMap(map) {
 }
 
 watch(() => props.map, attachMap, { immediate: true });
+watch(() => props.showOnMap, syncRouteVisibility);
 watch(profile, () => clearRouteResults());
 watch(() => props.active, active => { if (!active) stopPicking(); });
 onBeforeUnmount(detachMap);

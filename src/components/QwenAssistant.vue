@@ -7,6 +7,7 @@ import {
   normaliseAgentMemory, rememberAction, saveAgentMemory, travelModes
 } from '../utils/agentMemory';
 import { cloudMemoryTools, getCityConnectorStatus } from '../utils/cityConnectorService';
+import { agentActionKey, selectAgentActions } from '../utils/agentActions';
 
 const props = defineProps({
   city: { type: String, default: '武汉市' },
@@ -85,7 +86,7 @@ const isQueryAction = action => String(action?.type || '').startsWith('query_') 
 
 const eventLevelName = { danger: '紧急', warning: '提醒', info: '情报' };
 
-async function runActions(message, actions = []) {
+async function runActions(message, actions, completed) {
   if (!actions.length) return [];
   const toolResults = [];
   for (let index = 0; index < actions.length; index += 1) {
@@ -98,6 +99,7 @@ async function runActions(message, actions = []) {
         memory.value = applyProfileMemory(memory.value, action.args || {});
         run.status = 'success';
         run.detail = '已记住你的设置';
+        completed.add(agentActionKey(action));
         toolResults.push({ type: action.type, ok: true, data: { profile: memoryContext(memory.value).profile } });
       } catch (error) {
         run.status = 'error';
@@ -117,8 +119,10 @@ async function runActions(message, actions = []) {
     await nextTick();
     try {
       const result = await executor(action);
+      if (result?.ok === false) throw new Error(result.message || '操作失败');
       run.status = 'success';
       run.detail = result?.message || '操作完成';
+      completed.add(agentActionKey(action));
       toolResults.push({
         type: action.type,
         ok: true,
@@ -237,13 +241,15 @@ async function send(preset = '') {
   scrollToBottom();
   try {
     let gatheredSources = [];
+    const completed = new Set();
     let data = await postQwen({ messages: historyMessages(), context: buildAgentContext() });
     for (let round = 0; round < 3; round += 1) {
-      const actions = Array.isArray(data.actions) ? data.actions : [];
+      const proposed = Array.isArray(data.actions) ? data.actions : [];
+      const actions = selectAgentActions(proposed, completed);
       if (disposed) return;
       const assistantMessage = reactive({
         role: 'assistant',
-        content: data.content,
+        content: proposed.length && !actions.length ? '本轮所需操作已执行，结果见上方。' : data.content,
         plan: Array.isArray(data.plan) ? data.plan : [],
         sources: actions.length ? [] : gatheredSources,
         actionRuns: actions.map(action => ({ label: actionName(action), status: 'pending', detail: '等待执行' }))
@@ -252,7 +258,7 @@ async function send(preset = '') {
       await nextTick();
       scrollToBottom();
       if (!actions.length) break;
-      const toolResults = await runActions(assistantMessage, actions);
+      const toolResults = await runActions(assistantMessage, actions, completed);
       gatheredSources = [...gatheredSources, ...collectSources(toolResults)]
         .filter((source, index, array) => array.findIndex(item => item.url === source.url) === index)
         .slice(0, 10);

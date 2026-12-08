@@ -10,7 +10,7 @@ export type Place = { id: string; name: string; address: string; category: Categ
 export type Leg = { line: Point[]; source: '高德路线' | '直线示意' | '同一地点'; minutes: number | null; metres: number | null; toll: number | null;
   lines?: string[]; transfers?: number | null };
 export type Timing = { id: string; start?: number | null; end?: number | null; completed?: boolean; quote?: number | null; provider?: string | null };
-export type Day = { date: string; theme: string; locked: number; startAt?: string | null; stops: Place[]; legs: Leg[];
+export type Day = { date: string; theme: string; locked: number; pinned?: string[]; startAt?: string | null; stops: Place[]; legs: Leg[];
   departure?: Place | null; departureLeg?: Leg | null; timing?: Timing[] };
 export type Check = { code: string; severity: 'blocking' | 'unverified' | 'advisory'; message: string; day: number | null; stopId: string | null };
 export type Plan = {
@@ -27,7 +27,7 @@ export type Plan = {
 
 export const categories = { attraction: '景点', food: '餐饮', hotel: '住宿' } as const;
 export const unitCosts = { attraction: 60, food: 50, hotel: 180 };
-export const costLabels = { attraction: '门票', food: '餐饮', hotel: '住宿', toll: '已知交通费', reserve: '交通预留' };
+export const costLabels = { attraction: '门票', food: '餐饮', hotel: '住宿', toll: '团队交通费', reserve: '交通预留' };
 export const yuan = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', maximumFractionDigits: 2 });
 
 export async function travelApi<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {

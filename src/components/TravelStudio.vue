@@ -56,11 +56,9 @@ async function generate() {
   error.value = '';
   try {
     const request = cleanRequest();
+    cancelRecalculation();
     planning = new AbortController();
     const result = await travelApi<Plan>('draft', request, planning.signal);
-    clearTimeout(timer);
-    calculating?.abort();
-    recalculating.value = false;
     dirty.value = false;
     plan.value = result;
     revision.value += 1;
@@ -99,11 +97,17 @@ function revisionBody() {
     days: plan.value.days.map(({ legs, departureLeg, timing, ...day }) => day) };
 }
 
-function applyResult(result: Partial<Plan>) {
+function applyResult(result: Partial<Plan>, changesRevision = true) {
   if (!plan.value) return;
   plan.value = { ...plan.value, ...result, trace: [...plan.value.trace, ...(result.trace ?? [])].slice(-14) };
-  revision.value += 1;
+  if (changesRevision) revision.value += 1;
   dirty.value = false;
+}
+
+function cancelRecalculation() {
+  clearTimeout(timer);
+  calculating?.abort();
+  recalculating.value = false;
 }
 
 async function runWorkflow(endpoint: 'confirm' | 'replace' | 'delay', args = {}) {
@@ -112,9 +116,7 @@ async function runWorkflow(endpoint: 'confirm' | 'replace' | 'delay', args = {})
   if (endpoint === 'delay' && isDraft.value) throw new Error('请先确认行程骨架。');
   busy.value = true;
   error.value = '';
-  calculating?.abort();
-  recalculating.value = false;
-  clearTimeout(timer);
+  cancelRecalculation();
   planning = new AbortController();
   try {
     const result = await travelApi<Partial<Plan>>(endpoint, { ...revisionBody(), ...args }, planning.signal);
@@ -154,16 +156,17 @@ function changeDay(index: number) {
 }
 
 async function calculateEdits() {
-  if (!plan.value || !scope.value) return;
+  if (!plan.value || !scope.value || busy.value) return;
   calculating?.abort();
   calculating = new AbortController();
   const signal = calculating.signal;
+  const editRevision = revision.value;
   recalculating.value = true;
   error.value = '';
   try {
     const result = await travelApi<Partial<Plan>>('recalculate', revisionBody(), signal);
-    if (signal.aborted) return;
-    applyResult(result);
+    if (signal.aborted || editRevision !== revision.value) return;
+    applyResult(result, false);
   } catch (issue) {
     if (!signal.aborted) error.value = issue instanceof Error ? issue.message : '预算或路线更新失败。';
   } finally {
@@ -171,12 +174,14 @@ async function calculateEdits() {
   }
 }
 
-function revise(stops: Place[], sequenceChanged = true) {
+function revise(stops: Place[], sequenceChanged = true, preserve: string[] = []) {
   if (!plan.value || !currentDay.value || busy.value) return;
   error.value = '';
   const days = [...plan.value.days];
   if (currentDay.value.stops.slice(0, currentDay.value.locked).some((stop, index) => stops[index]?.id !== stop.id)) return;
-  days[activeDay.value] = { ...currentDay.value, stops, legs: sequenceChanged ? [] : currentDay.value.legs,
+  const ids = new Set(stops.map(stop => stop.id));
+  const pinned = [...new Set([...(currentDay.value.pinned ?? []), ...preserve])].filter(id => ids.has(id));
+  days[activeDay.value] = { ...currentDay.value, stops, pinned, legs: sequenceChanged ? [] : currentDay.value.legs,
     timing: sequenceChanged ? undefined : currentDay.value.timing, departureLeg: sequenceChanged ? null : currentDay.value.departureLeg };
   plan.value = { ...plan.value, days };
   revision.value += 1;
@@ -193,7 +198,7 @@ function moveStop(index: number, direction: number) {
   const target = index + direction;
   if (index < (currentDay.value?.locked ?? 0) || target < (currentDay.value?.locked ?? 0) || target >= stops.length) return;
   [stops[index], stops[target]] = [stops[target], stops[index]];
-  revise(stops);
+  revise(stops, true, [stops[index].id, stops[target].id]);
 }
 
 function changeCost(index: number, event: Event) {
@@ -203,7 +208,10 @@ function changeCost(index: number, event: Event) {
     input.reportValidity();
     return;
   }
-  if (currentDay.value) revise(currentDay.value.stops.map((stop, i) => i === index ? { ...stop, cost } : stop), false);
+  const stop = currentDay.value?.stops[index];
+  if (stop && currentDay.value && stop.cost !== cost) {
+    revise(currentDay.value.stops.map((item, i) => i === index ? { ...item, cost } : item), false, [stop.id]);
+  }
 }
 
 async function findPlaces() {
@@ -229,7 +237,7 @@ async function findPlaces() {
 
 function addPlace(place: Place) {
   if (!currentDay.value || currentDay.value.stops.length >= 7 || currentDay.value.stops.some(stop => stop.id === place.id)) return;
-  revise([...currentDay.value.stops, place]);
+  revise([...currentDay.value.stops, place], true, [place.id]);
   addOpen.value = false;
 }
 
@@ -342,7 +350,7 @@ onBeforeUnmount(() => {
           <li v-for="(stop, index) in currentDay.stops" :key="stop.id">
             <span class="stop-number">{{ index + 1 }}</span>
             <div class="stop-body">
-              <span class="stop-category">{{ categories[stop.category] }}<template v-if="index < currentDay.locked"> · 已完成</template></span>
+              <span class="stop-category">{{ categories[stop.category] }}<template v-if="index < currentDay.locked"> · 已完成</template><template v-else-if="currentDay.pinned?.includes(stop.id)"> · 手动保留</template></span>
               <strong>{{ stop.name }}</strong><small v-if="stop.address">{{ stop.address }}</small>
               <small v-if="currentDay.timing?.[index]?.start != null">计划 {{ formatClock(currentDay.timing[index].start!) }}–{{ formatClock(currentDay.timing[index].end!) }}</small>
               <label>单人费用
