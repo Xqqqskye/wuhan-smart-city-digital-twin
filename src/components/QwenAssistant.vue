@@ -25,6 +25,7 @@ const input = ref('');
 const composerInput = ref(null);
 const sending = ref(false);
 const agentPhase = ref('');
+const streamingDraft = ref(null);
 const messageList = ref(null);
 let turnCancelled = false;
 const memory = ref(loadAgentMemory());
@@ -77,7 +78,7 @@ const pendingRequests = new Set();
 const actionName = action => action?.label || ({
   enter_city: '进入武汉', show_globe: '返回地球', fly_to: '定位地点',
   set_map_style: '切换底图', toggle_3d: '调整三维建筑', set_view: '切换视角',
-  show_facilities: '加载出行设施', navigate: '规划路线', plan_trip: '生成出行方案', plan_itinerary: '规划多日行程', open_tool: '打开地图工具', clear_route: '清除路线',
+  show_facilities: '加载出行设施', toggle_traffic_layer: '切换路况拥堵图层', navigate: '规划路线', plan_trip: '生成出行方案', plan_itinerary: '规划多日行程', open_tool: '打开地图工具', clear_route: '清除路线',
   confirm_itinerary: '确认骨架并校验行程', replace_itinerary_stop: '替换行程地点', delay_itinerary: '重排剩余行程',
   search_place: '搜索地点', update_memory: '更新用户记忆', call_external_tool: '调用城市服务',
   query_weather: '查询天气', query_air_quality: '查询空气质量', query_restriction: '查询限行规则',
@@ -177,21 +178,64 @@ async function postQwen(payload) {
     const controller = new AbortController();
     pendingRequests.add(controller);
     const timeout = window.setTimeout(() => controller.abort(), 35 * 1000);
+    streamingDraft.value = null;
     try {
-      const response = await fetch('/api/qwen', {
+      const response = await fetch('/api/qwen/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify(payload),
         signal: controller.signal
       });
-      const raw = await response.text();
-      let data = {};
-      try { data = JSON.parse(raw || '{}'); } catch { data = { error: raw || '助手返回格式无效' }; }
-      if (!response.ok) throw new Error(data.error || '助手暂不可用');
-      return data;
+      if (!response.ok || !response.body) {
+        const raw = await response.text();
+        let data = {};
+        try { data = JSON.parse(raw || '{}'); } catch { data = { error: raw || '助手返回格式无效' }; }
+        throw new Error(data.error || '助手暂不可用');
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let eventName = 'message';
+      let donePayload = null;
+      const draft = reactive({ content: '', agent: null });
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            const raw = line.slice(5).trim();
+            if (!raw) continue;
+            let parsed;
+            try { parsed = JSON.parse(raw); } catch { continue; }
+            if (eventName === 'route') {
+              draft.agent = parsed;
+              streamingDraft.value = draft;
+              agentPhase.value = `已路由至 ${parsed.label}…`;
+            } else if (eventName === 'delta' && parsed?.text) {
+              draft.content += parsed.text;
+              streamingDraft.value = draft;
+              scrollToBottom();
+            } else if (eventName === 'error') {
+              throw new Error(parsed?.error || '助手流式响应失败');
+            } else if (eventName === 'done') {
+              donePayload = parsed;
+            }
+          }
+        }
+      }
+      streamingDraft.value = null;
+      if (!donePayload) throw new Error('助手流式连接提前中断，请重试');
+      return donePayload;
     } catch (error) {
+      streamingDraft.value = null;
       lastError = error;
-      if (!disposed && attempt === 0 && /fetch|network/i.test(error?.message || '')) {
+      if (!disposed && !turnCancelled && attempt === 0 && /fetch|network/i.test(error?.message || '')) {
         continue;
       }
       break;
@@ -206,7 +250,7 @@ async function postQwen(payload) {
 }
 
 const historyMessages = () => messages.value
-  .filter(message => !message.error)
+  .filter(message => !message.error && !message.actionRuns?.length && !/^正在为你(?:查询|执行|规划|生成|搜索)/.test(message.content || ''))
   .slice(-20)
   .map(({ role, content: text }) => ({ role, content: text }));
 
@@ -285,6 +329,7 @@ async function send(preset = '') {
       const assistantMessage = reactive({
         role: 'assistant',
         content: replyText,
+        agent: data.agent || null,
         plan: Array.isArray(data.plan) ? data.plan : [],
         sources: actions.length ? [] : gatheredSources,
         actionRuns: actions.map(action => ({ label: actionName(action), status: 'pending', detail: '等待执行' }))
@@ -314,6 +359,7 @@ async function send(preset = '') {
           messages.value.push({
             role: 'assistant',
             content: summary.content || '已完成本轮工具调用。',
+            agent: summary.agent || null,
             sources: gatheredSources
           });
         } catch {
@@ -541,6 +587,7 @@ onBeforeUnmount(() => {
           <span class="avatar">{{ message.proactive ? '⚡' : (message.role === 'assistant' ? 'Q' : '你') }}</span>
           <div class="message-body">
             <em v-if="message.proactive" class="proactive-tag" :class="message.level">{{ eventLevelName[message.level] || '情报' }} · 主动推送</em>
+            <em v-else-if="message.agent?.label" class="agent-route-tag" :title="`工具数：${message.agent.toolCount ?? 0} · 模式：${message.agent.mode || 'native_tools'}`">路由 · {{ message.agent.label }}</em>
             <p>{{ message.content }}</p>
             <ol v-if="message.plan?.length" class="task-plan">
               <li v-for="(step,stepIndex) in message.plan" :key="stepIndex"><i>{{ stepIndex + 1 }}</i><span>{{ step }}</span></li>
@@ -558,7 +605,14 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-        <div v-if="sending" class="message assistant"><span class="avatar">Q</span><p class="thinking"><i></i><i></i><i></i><span v-if="agentPhase">{{ agentPhase }}</span></p></div>
+        <div v-if="sending && streamingDraft?.content" class="message assistant">
+          <span class="avatar">Q</span>
+          <div class="message-body">
+            <em v-if="streamingDraft.agent?.label" class="agent-route-tag">路由 · {{ streamingDraft.agent.label }}</em>
+            <p>{{ streamingDraft.content }}<span class="stream-cursor">▍</span></p>
+          </div>
+        </div>
+        <div v-else-if="sending" class="message assistant"><span class="avatar">Q</span><p class="thinking"><i></i><i></i><i></i><span v-if="agentPhase">{{ agentPhase }}</span></p></div>
         <div v-if="statusChecked && !configured" class="setup-note">AI 对话接口待配置：请在 <b>.env.local</b> 中补充 <b>DASHSCOPE_API_KEY</b>。主动巡检不依赖该密钥，仍会推送城市情报。</div>
           <slot name="trip" />
         </div>
@@ -621,10 +675,12 @@ onBeforeUnmount(() => {
 .message.proactive .message-body>p{border:1px solid rgba(245,158,45,.28);background:linear-gradient(160deg,#fff8ef,#f2fafc)}
 .proactive-tag{display:inline-block;margin-bottom:3px;padding:2px 6px;border-radius:5px;font:8px/1.4 monospace;letter-spacing:.08em;font-style:normal;color:#a06a1c;background:#fdeecd}
 .proactive-tag.danger{color:#b23f24;background:#fadbd2}
+.agent-route-tag{display:inline-block;margin-bottom:3px;padding:2px 6px;border-radius:5px;font:8px/1.4 sans-serif;font-style:normal;color:#116b82;background:#dff3f8;border:1px solid #c3e6ef}
 .task-plan{margin:5px 0 0;padding:7px 8px;display:grid;gap:5px;border:1px solid #d4e9ee;border-radius:8px;background:#f8fcfd;list-style:none}.task-plan li{display:flex;align-items:flex-start;gap:6px;color:#52717c;font-size:9px;line-height:1.45}.task-plan i{width:15px;height:15px;flex:0 0 15px;display:grid;place-items:center;border-radius:50%;color:#fff;background:#25a8c6;font:normal 8px/1 Arial}
 .web-sources{margin-top:6px;padding:7px;border:1px solid #cde5eb;border-radius:9px;background:#f8fcfd}.source-heading{margin-bottom:5px;display:flex;align-items:center;justify-content:space-between;gap:6px}.source-heading>span{color:#178da8;font:7px/1 monospace;letter-spacing:.13em}.source-heading>small{color:#8a9da4;font-size:7px}.web-sources>a{padding:5px 4px;display:grid;grid-template-columns:16px 1fr 10px;align-items:center;gap:5px;color:#335d6c;text-decoration:none;border-top:1px solid #e5f0f3}.web-sources>a:first-of-type{border-top:0}.web-sources>a>i{width:15px;height:15px;display:grid;place-items:center;border-radius:50%;color:#fff;background:#29a8c8;font:normal 7px/1 Arial}.web-sources>a>span{min-width:0;display:flex;flex-direction:column;gap:2px}.web-sources a b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:8px}.web-sources a small{color:#8a9da4;font-size:7px}.web-sources a em{color:#28a4c2;font-size:9px;font-style:normal}.web-sources>a:hover b{color:#168ca9}
 .thinking{display:flex;align-items:center;gap:4px;padding:10px !important}
 .thinking span{margin-left:5px;color:#4f7380;font-size:10px}
+.stream-cursor{display:inline-block;margin-left:2px;color:#168ca9;animation:blink 1s infinite}
 .thinking i{width:6px;height:6px;border-radius:50%;background:#8fb3c0;animation:pulse 1s infinite}
 .thinking i:nth-child(2){animation-delay:.15s}.thinking i:nth-child(3){animation-delay:.3s}
 .setup-note{padding:9px 11px;border:1px dashed #b9d6de;border-radius:9px;color:#5a7681;font-size:10px;line-height:1.7;background:#f4fafc}

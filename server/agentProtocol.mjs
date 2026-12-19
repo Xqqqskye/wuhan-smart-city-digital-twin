@@ -1,6 +1,6 @@
 export const CITY_AGENT_ACTIONS = new Set([
   'enter_city', 'show_globe', 'fly_to', 'set_map_style', 'toggle_3d',
-  'set_view', 'show_facilities', 'plan_trip', 'plan_itinerary', 'confirm_itinerary',
+  'set_view', 'show_facilities', 'toggle_traffic_layer', 'plan_trip', 'plan_itinerary', 'confirm_itinerary',
   'replace_itinerary_stop', 'delay_itinerary', 'navigate', 'open_tool', 'clear_route',
   'query_weather', 'query_air_quality', 'query_restriction', 'query_traffic', 'query_city_web',
   'search_place', 'update_memory', 'call_external_tool'
@@ -155,6 +155,10 @@ export function normaliseAgentAction(action, userRequest = '', itinerary = null)
   if (action.type === 'show_facilities') {
     const kinds = Array.isArray(args.kinds) ? args.kinds.filter(kind => ['parking', 'charging'].includes(kind)) : []
     return { ...base, args: { kinds: [...new Set(kinds)] } }
+  }
+  if (action.type === 'toggle_traffic_layer') {
+    const layer = ['districts', 'realtime', 'both'].includes(args.layer) ? args.layer : 'districts'
+    return { ...base, args: { layer, enabled: args.enabled !== false } }
   }
   if (action.type === 'plan_itinerary') {
     const city = clampText(args.city, 40)

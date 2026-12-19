@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
 import { wuhanDate } from '@/utils/tripPlanning';
-import { categories, costLabels, travelApi, unitCosts, yuan, type Category, type Day, type Place, type Plan, type Scope } from '@/utils/travel';
+import { categories, costLabels, travelApi, travelStreamApi, unitCosts, yuan, type Category, type Day, type Place, type Plan, type Scope } from '@/utils/travel';
 import { downloadTravel, printTravel } from '@/utils/travelExport';
 
+const THREAD_STORAGE_KEY = 'wuhan-travel-thread-id';
 const emit = defineEmits<{ close: []; day: [Day | null] }>();
+const savedThreadId = ref('');
 const defaults = (): Scope => ({ city: '武汉市', startDate: wuhanDate(), days: 2, travelers: 1,
   preferences: '', budget: null, transport: 'walking', transportReserve: 0, origin: '', pace: 'moderate',
   maxWalkingMinutes: null, dailyStart: '09:00', dailyEnd: '21:00', exclusions: [] });
@@ -14,8 +16,9 @@ const exclusionText = ref('');
 const plan = ref<Plan | null>(null);
 const scope = ref<Scope | null>(null);
 const activeDay = ref(0);
-const editingRequest = ref(true);
+const editingRequest = ref(false);
 const busy = ref(false);
+const stageLabel = ref('');
 const recalculating = ref(false);
 const dirty = ref(false);
 const error = ref('');
@@ -58,9 +61,19 @@ async function generate() {
     const request = cleanRequest();
     cancelRecalculation();
     planning = new AbortController();
-    const result = await travelApi<Plan>('draft', request, planning.signal);
+    stageLabel.value = '启动多智能体状态图…';
+    const result = await travelStreamApi<Plan>(
+      'draft/stream',
+      request,
+      stage => { if (stage.type === 'node_start') stageLabel.value = stage.label; },
+      planning.signal,
+    );
     dirty.value = false;
     plan.value = result;
+    if (result.threadId) {
+      savedThreadId.value = result.threadId;
+      try { localStorage.setItem(THREAD_STORAGE_KEY, result.threadId); } catch { /* ignore storage quota */ }
+    }
     revision.value += 1;
     scope.value = request;
     activeDay.value = 0;
@@ -72,6 +85,7 @@ async function generate() {
     throw issue;
   } finally {
     busy.value = false;
+    stageLabel.value = '';
   }
 }
 
@@ -93,16 +107,77 @@ function getContext() {
 
 function revisionBody() {
   if (!plan.value || !scope.value) throw new Error('请先生成行程骨架。');
-  return { request: scope.value, candidates: plan.value.candidates,
-    days: plan.value.days.map(({ legs, departureLeg, timing, ...day }) => day) };
+  const days = plan.value.days.map(({ legs, departureLeg, timing, ...day }) => day);
+  if (plan.value.threadId) {
+    return { threadId: plan.value.threadId, request: scope.value, days };
+  }
+  return { request: scope.value, candidates: plan.value.candidates, days };
 }
 
 function applyResult(result: Partial<Plan>, changesRevision = true) {
   if (!plan.value) return;
-  plan.value = { ...plan.value, ...result, trace: [...plan.value.trace, ...(result.trace ?? [])].slice(-14) };
+  const nextTrace = result.threadId && Array.isArray(result.trace)
+    ? result.trace.slice(-18)
+    : [...plan.value.trace, ...(result.trace ?? [])].slice(-18);
+  plan.value = { ...plan.value, ...result, trace: nextTrace };
+  if (result.threadId) {
+    savedThreadId.value = result.threadId;
+    try { localStorage.setItem(THREAD_STORAGE_KEY, result.threadId); } catch { /* ignore storage quota */ }
+  }
   if (changesRevision) revision.value += 1;
   dirty.value = false;
 }
+
+async function restoreThread(threadId: string) {
+  if (!threadId || busy.value) return;
+  busy.value = true;
+  error.value = '';
+  try {
+    const result = await travelApi<Plan>('threads/' + encodeURIComponent(threadId));
+    plan.value = result;
+    if (result.request) {
+      Object.assign(form, defaults(), result.request);
+      exclusionText.value = form.exclusions.join('、');
+      scope.value = result.request;
+    }
+    revision.value += 1;
+    activeDay.value = 0;
+    editingRequest.value = false;
+    dirty.value = false;
+    changeDay(0);
+  } catch (issue) {
+    savedThreadId.value = '';
+    try { localStorage.removeItem(THREAD_STORAGE_KEY); } catch { /* ignore */ }
+    error.value = issue instanceof Error ? issue.message : '恢复上次行程失败。';
+  } finally {
+    busy.value = false;
+    stageLabel.value = '';
+  }
+}
+
+async function rollbackToCheckpoint(checkpointId: string) {
+  if (!plan.value?.threadId || busy.value) return;
+  busy.value = true;
+  error.value = '';
+  cancelRecalculation();
+  try {
+    const result = await travelApi<Plan>('threads/' + encodeURIComponent(plan.value.threadId) + '/rollback', { checkpointId });
+    plan.value = result;
+    if (result.request) scope.value = result.request;
+    revision.value += 1;
+    dirty.value = false;
+    if (activeDay.value >= result.days.length) activeDay.value = 0;
+  } catch (issue) {
+    error.value = issue instanceof Error ? issue.message : '回滚历史版本失败。';
+  } finally {
+    busy.value = false;
+    stageLabel.value = '';
+  }
+}
+
+onMounted(() => {
+  try { savedThreadId.value = localStorage.getItem(THREAD_STORAGE_KEY) || ''; } catch { savedThreadId.value = ''; }
+});
 
 function cancelRecalculation() {
   clearTimeout(timer);
@@ -119,7 +194,15 @@ async function runWorkflow(endpoint: 'confirm' | 'replace' | 'delay', args = {})
   cancelRecalculation();
   planning = new AbortController();
   try {
-    const result = await travelApi<Partial<Plan>>(endpoint, { ...revisionBody(), ...args }, planning.signal);
+    const payload = { ...revisionBody(), ...args };
+    const result = endpoint === 'confirm'
+      ? await travelStreamApi<Partial<Plan>>(
+          'confirm/stream',
+          payload,
+          stage => { if (stage.type === 'node_start') stageLabel.value = stage.label; },
+          planning.signal,
+        )
+      : await travelApi<Partial<Plan>>(endpoint, payload, planning.signal);
     applyResult(result);
     return {
       message: endpoint === 'confirm' ? '已计算路线并完成校验' : '已更新所选行程',
@@ -136,6 +219,7 @@ async function runWorkflow(endpoint: 'confirm' | 'replace' | 'delay', args = {})
     throw issue;
   } finally {
     busy.value = false;
+    stageLabel.value = '';
   }
 }
 
@@ -275,7 +359,15 @@ onBeforeUnmount(() => {
       <button type="button" class="outline icon" aria-label="收起多日行程" @click="emit('close')"><AppIcon name="close" :size="18" /></button>
     </header>
     <div class="itinerary-content">
-      <form v-if="editingRequest" class="itinerary-form" @submit.prevent="generate().catch(() => {})">
+      <div v-if="!plan && !editingRequest" class="draft-card">
+        <strong>对话式多日行程画布</strong>
+        <p>推荐直接在右侧对话说明需求（例如「规划明天开始的武汉两日游，预算800，历史文化」），智能体会自动在此画布渲染逐日路线与检查点。</p>
+        <div class="draft-days">
+          <button v-if="savedThreadId" class="primary" type="button" :disabled="busy" @click="restoreThread(savedThreadId)">恢复上次保存的行程会话</button>
+          <button class="outline" type="button" :disabled="busy" @click="editingRequest = true">展开手动规划条件表单</button>
+        </div>
+      </div>
+      <form v-else-if="editingRequest" class="itinerary-form" @submit.prevent="generate().catch(() => {})">
         <label>目的地<input v-model="form.city" placeholder="例如武汉市" required minlength="2" maxlength="40"></label>
         <label>出发日期<input v-model="form.startDate" type="date" required></label>
         <label>天数<input v-model.number="form.days" type="number" required min="1" max="5"></label>
@@ -291,10 +383,11 @@ onBeforeUnmount(() => {
         <label class="wide">旅行偏好<textarea v-model="form.preferences" rows="2" maxlength="240" placeholder="历史文化、亲子、少走路等"></textarea></label>
         <label class="wide">排除的地点关键词<input v-model="exclusionText" placeholder="用顿号分隔，例如商场、主题乐园"></label>
         <button class="primary wide" type="submit" :disabled="busy">{{ busy ? '正在生成骨架…' : '生成行程骨架' }}</button>
+        <button v-if="!plan && savedThreadId" class="outline wide" type="button" :disabled="busy" @click="restoreThread(savedThreadId)">恢复上次保存的行程会话</button>
       </form>
       <button v-else type="button" class="outline" @click="editingRequest = true">修改规划条件</button>
       <p v-if="error" class="itinerary-error" role="alert">{{ error }}</p>
-      <p v-if="busy" class="itinerary-note" role="status">智能体正在处理当前任务。</p>
+      <p v-if="busy" class="itinerary-note" role="status">{{ stageLabel || '智能体正在处理当前任务。' }}</p>
 
       <template v-if="plan && currentDay">
         <div v-if="isDraft" class="draft-card">
@@ -307,7 +400,7 @@ onBeforeUnmount(() => {
               <small>{{ day.stops.filter(stop => stop.category === 'attraction').map(stop => stop.name).join('、') || '待添加景点' }}</small>
             </button>
           </div>
-          <button class="primary" type="button" :disabled="busy" @click="runWorkflow('confirm').catch(() => {})">确认骨架并计算</button>
+          <p class="draft-hint">点击下方「确认骨架并计算」即可生成真实路网与预算。</p>
         </div>
         <div v-else-if="plan.budget" class="budget-card">
           <div><span>团队参考预算</span><strong>{{ dirty ? '更新中' : yuan.format(plan.budget.total) }}</strong></div>
@@ -317,6 +410,7 @@ onBeforeUnmount(() => {
             <dl><template v-for="(amount, key) in plan.budget.breakdown" :key="key"><dt>{{ costLabels[key] }}</dt><dd>{{ yuan.format(amount) }}</dd></template></dl>
             <p v-if="plan.budget.difference !== null">{{ plan.budget.difference >= 0 ? '剩余预算' : '超出预算' }} {{ yuan.format(Math.abs(plan.budget.difference)) }}</p>
             <p v-for="(amount, label) in plan.budget.provenance" :key="label">{{ label }} {{ yuan.format(amount) }}</p>
+            <p v-if="plan.budget.rooms && (scope?.travelers ?? form.travelers) > 1">住宿按 {{ plan.budget.rooms }} 间房/晚估算（2 人/间）。</p>
             <p v-if="plan.budget.unknownTolls">{{ plan.budget.unknownTolls }} 段交通费用待核实。</p>
           </details>
           <button v-if="dirty && !recalculating" type="button" class="outline" @click="calculateEdits">重新计算</button>
@@ -335,6 +429,22 @@ onBeforeUnmount(() => {
           <summary>智能体执行记录</summary>
           <ul><li v-for="(step, i) in plan.trace" :key="i"><strong>{{ step.role }}</strong> {{ step.detail }}</li></ul>
           <ul v-if="plan.guides.length"><li v-for="guide in plan.guides" :key="guide.url"><a :href="guide.url" target="_blank" rel="noopener noreferrer">{{ guide.title }}</a></li></ul>
+        </details>
+        <details v-if="plan.checkpoints?.length" class="review-panel">
+          <summary>状态图检查点 · {{ plan.checkpoints.length }} 个快照</summary>
+          <ul class="checkpoint-list">
+            <li v-for="cp in plan.checkpoints" :key="cp.checkpointId">
+              <span>#{{ cp.step }} {{ cp.label }}</span>
+              <button
+                v-if="cp.checkpointId !== plan.checkpointId"
+                type="button"
+                class="outline cp-rollback"
+                :disabled="busy"
+                @click="rollbackToCheckpoint(cp.checkpointId)"
+              >回滚</button>
+              <small v-else>当前</small>
+            </li>
+          </ul>
         </details>
         <div class="day-tabs" aria-label="行程日期">
           <button v-for="(day, index) in plan.days" :key="day.date" type="button" :aria-pressed="activeDay === index" @click="changeDay(index)">
@@ -361,8 +471,8 @@ onBeforeUnmount(() => {
               <span class="stop-category">{{ categories[stop.category] }}<template v-if="index < currentDay.locked"> · 已完成</template><template v-else-if="currentDay.pinned?.includes(stop.id)"> · 手动保留</template></span>
               <strong>{{ stop.name }}</strong><small v-if="stop.address">{{ stop.address }}</small>
               <small v-if="currentDay.timing?.[index]?.start != null">计划 {{ formatClock(currentDay.timing[index].start!) }}–{{ formatClock(currentDay.timing[index].end!) }}</small>
-              <label>单人费用
-                <input :value="stop.cost" :placeholder="String(currentDay.timing?.[index]?.quote ?? unitCosts[stop.category])" type="number" min="0" max="100000" step=".01" :disabled="busy" :aria-label="stop.name + '单人费用'" @change="changeCost(index, $event)"> 元
+              <label>{{ stop.category === 'hotel' ? '每晚房价' : '单人费用' }}
+                <input :value="stop.cost" :placeholder="String(currentDay.timing?.[index]?.quote ?? stop.estimatedCost ?? (stop.category === 'hotel' && plan.budget?.hotelTierCost ? plan.budget.hotelTierCost : unitCosts[stop.category]))" type="number" min="0" max="100000" step=".01" :disabled="busy" :aria-label="stop.name + (stop.category === 'hotel' ? '每晚房价' : '单人费用')" @change="changeCost(index, $event)"> 元
               </label>
               <span v-if="currentDay.legs[index]" class="leg-note">{{ currentDay.legs[index].minutes !== null
                 ? '至下一站约 ' + currentDay.legs[index].minutes + ' 分钟' : '道路耗时暂无' }}
@@ -390,8 +500,11 @@ onBeforeUnmount(() => {
       </template>
     </div>
     <footer v-if="plan" class="itinerary-footer">
-      <button class="outline" type="button" :disabled="!readyForExport" @click="exportPlan('pdf')">导出 PDF</button>
-      <button class="outline" type="button" :disabled="!readyForExport" @click="exportPlan('png')">下载图片</button>
+      <button v-if="isDraft" class="primary footer-confirm" type="button" :disabled="busy" @click="runWorkflow('confirm').catch(() => {})">确认骨架并计算</button>
+      <template v-else>
+        <button class="outline" type="button" :disabled="!readyForExport" @click="exportPlan('pdf')">导出 PDF</button>
+        <button class="outline" type="button" :disabled="!readyForExport" @click="exportPlan('png')">下载图片</button>
+      </template>
     </footer>
   </section>
 </template>
@@ -411,9 +524,12 @@ onBeforeUnmount(() => {
 .stop-list{padding:0;margin:0 0 9px;list-style:none}.stop-list li{display:grid;grid-template-columns:21px minmax(0,1fr) 24px;gap:7px;padding:9px 0;border-bottom:1px solid #e3ede7}.stop-number{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:#08715f;color:#fff;font-weight:bold}
 .stop-body{display:grid;gap:4px;overflow-wrap:anywhere}.stop-body small,.leg-note{color:#5a7970;font-size:10px}.stop-category{color:#08715f;font-size:10px}.stop-body label{display:flex;align-items:center;gap:4px;font-size:10px}.stop-body input{width:62px;padding:3px}.stop-actions{display:grid;align-content:start;gap:3px}
 .place-search{grid-template-columns:63px minmax(0,1fr) auto;margin-top:8px;gap:5px}.place-search .candidate,.place-search p{grid-column:1/-1}.candidate{display:grid;text-align:left;justify-content:start}.candidate small{color:#58726c}
-.itinerary-footer{display:flex;gap:7px;justify-content:flex-end;padding:9px 12px;border-top:1px solid #dce8e2}
+.itinerary-footer{display:flex;gap:7px;justify-content:flex-end;padding:9px 12px;border-top:1px solid #dce8e2;background:#fff}
+.footer-confirm{flex:1}
+.draft-hint{margin:4px 0 0;color:#58726c;font-size:11px}
 .draft-card,.review-panel,.delay-form{margin:10px 0;padding:9px;border:1px solid #dce8e2;border-radius:8px;background:#f7fbf9}.draft-card p{margin:6px 0 8px;line-height:1.5}.review-panel summary{font-weight:600;cursor:pointer}.review-panel ul{padding-left:16px;margin:7px 0}.review-panel li{margin:4px 0;line-height:1.5;color:#536e69}.review-panel li[data-severity=blocking]{color:#a13f2a}.review-panel a{color:#08715f}.day-title{margin:10px 0 4px;font-size:14px}.delay-form{display:grid;grid-template-columns:1fr 1fr;gap:7px}.delay-form .wide{grid-column:1/-1}
 .draft-days{display:grid;gap:6px;margin-bottom:9px}.draft-day{display:grid;justify-content:start;text-align:left;gap:3px;overflow-wrap:anywhere}.draft-day small{color:#58726c}.draft-day[aria-pressed=true]{background:#e5f4ec;border-color:#82baaa}
+.checkpoint-list{padding-left:0 !important;list-style:none;display:grid;gap:5px}.checkpoint-list li{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px}.checkpoint-list small{color:#08715f;font-weight:600}.cp-rollback{padding:2px 7px !important;font-size:10px}
 @media(max-width:1150px){.itinerary-studio{left:14px;width:280px}}
 @media(max-width:900px){.itinerary-studio{inset:110px 12px 32px;width:auto}}
 </style>

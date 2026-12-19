@@ -20,7 +20,7 @@ const mapViewerRef = ref(null);
 const tripPlannerRef = ref(null);
 const assistantRef = ref(null);
 const itineraryRef = ref(null);
-const itineraryOpen = ref(false);
+const canvasMode = ref('none'); // 'none' | 'trip' | 'itinerary' | 'tools'
 const itineraryDay = ref(null);
 const itineraryMapActive = ref(false);
 
@@ -30,8 +30,10 @@ const currentCity = ref('武汉市');
 const cityMode = ref(false);
 const panelsVisible = ref(true);
 const performanceMode = ref(loadPerformanceMode());
-const mapToolsOpen = ref(false);
 const coordinates = ref([114.3, 30.55]);
+const mapToolsOpen = computed(() => canvasMode.value === 'tools');
+const itineraryOpen = computed(() => canvasMode.value === 'itinerary');
+const tripOpen = computed(() => canvasMode.value === 'trip');
 
 function compareTrip(request, signal) {
   return mapViewerRef.value.compareTrip(request, signal);
@@ -72,12 +74,11 @@ function handleToggle3D(enabled) {
 
 function handleCityChanged(city) {
   const inCity = Boolean(city);
-  if (inCity !== cityMode.value) mapToolsOpen.value = inCity;
   cityMode.value = inCity;
   if (city) currentCity.value = city;
   else {
     itineraryMapActive.value = false;
-    itineraryOpen.value = false;
+    canvasMode.value = 'none';
   }
 }
 
@@ -112,11 +113,13 @@ async function handleAgentAction(action) {
     openItinerary();
     return itineraryRef.value.executeFromAssistant(action.type, action.args);
   }
-  if (action?.type === 'plan_trip') return tripPlannerRef.value.planFromAssistant(action.args);
+  if (action?.type === 'plan_trip') {
+    openTripCanvas();
+    return tripPlannerRef.value.planFromAssistant(action.args);
+  }
   if (action?.type === 'open_tool') {
-    itineraryOpen.value = false;
     itineraryMapActive.value = false;
-    mapToolsOpen.value = true;
+    canvasMode.value = 'tools';
   }
   if (action?.type === 'set_map_style') {
     const styleId = action.args?.styleId;
@@ -132,6 +135,9 @@ async function handleAgentAction(action) {
 }
 
 async function handleAgentQuery(action) {
+  if (action?.type === 'query_traffic') {
+    await mapViewerRef.value?.setTrafficLayers?.({ districts: true });
+  }
   return executeCityQuery(action, currentCity.value);
 }
 
@@ -142,22 +148,30 @@ function locateWuhan() {
 function openItinerary() {
   if (!cityMode.value) locateWuhan();
   itineraryMapActive.value = true;
-  itineraryOpen.value = true;
+  canvasMode.value = 'itinerary';
+}
+
+function openTripCanvas() {
+  if (!cityMode.value) locateWuhan();
+  itineraryMapActive.value = false;
+  canvasMode.value = 'trip';
 }
 
 function activateRouteMap() {
   itineraryMapActive.value = false;
-  itineraryOpen.value = false;
+  if (canvasMode.value === 'itinerary') canvasMode.value = 'none';
 }
 
-function toggleMapTools() {
-  if (itineraryOpen.value) {
-    activateRouteMap();
-    mapToolsOpen.value = true;
-  } else {
-    mapToolsOpen.value = !mapToolsOpen.value;
-    if (mapToolsOpen.value) itineraryMapActive.value = false;
+function toggleCanvas(mode) {
+  if (canvasMode.value === mode) {
+    canvasMode.value = 'none';
+    return;
   }
+  if (mode === 'itinerary') return openItinerary();
+  if (mode === 'trip') return openTripCanvas();
+  if (!cityMode.value) locateWuhan();
+  itineraryMapActive.value = false;
+  canvasMode.value = 'tools';
 }
 </script>
 
@@ -191,14 +205,27 @@ function toggleMapTools() {
     <ViewControl v-if="cityMode" @view-control="handleViewControl" />
 
     <div class="map-workspace-buttons">
-      <button type="button" class="map-tools-toggle" :aria-expanded="mapToolsOpen && !itineraryOpen" @click="toggleMapTools">
-        <AppIcon name="layers" :size="16" />{{ mapToolsOpen && !itineraryOpen ? '收起地图工具' : '地图工具' }}
+      <button type="button" class="map-tools-toggle" :class="{ active: tripOpen }" :aria-expanded="tripOpen" @click="toggleCanvas('trip')">
+        <AppIcon name="route" :size="15" />单次出行
       </button>
-      <button type="button" class="map-tools-toggle" :aria-expanded="itineraryOpen" @click="itineraryOpen ? itineraryOpen = false : openItinerary()">
-        <AppIcon name="route" :size="16" />多日行程
+      <button type="button" class="map-tools-toggle" :class="{ active: itineraryOpen }" :aria-expanded="itineraryOpen" @click="toggleCanvas('itinerary')">
+        <AppIcon name="spark" :size="15" />多日行程
+      </button>
+      <button type="button" class="map-tools-toggle" :class="{ active: mapToolsOpen }" :aria-expanded="mapToolsOpen" @click="toggleCanvas('tools')">
+        <AppIcon name="layers" :size="15" />地图工具
       </button>
     </div>
-    <TravelStudio v-show="itineraryOpen" ref="itineraryRef" @day="itineraryDay = $event" @close="itineraryOpen = false" />
+    <TripPlanner
+      v-show="tripOpen"
+      ref="tripPlannerRef"
+      standalone
+      :compare="compareTrip"
+      :show-route="showTripRoute"
+      @ask-about-trip="askAboutTrip"
+      @trip-ready="openTripCanvas"
+      @close="canvasMode = 'none'"
+    />
+    <TravelStudio v-show="itineraryOpen" ref="itineraryRef" @day="itineraryDay = $event" @close="canvasMode = 'none'" />
 
     <QwenAssistant
       ref="assistantRef"
@@ -208,17 +235,7 @@ function toggleMapTools() {
       :context-provider="getAgentContext"
       :action-executor="handleAgentAction"
       :query-executor="handleAgentQuery"
-      @message-sent="tripPlannerRef?.collapseResults()"
-    >
-      <template #trip>
-        <TripPlanner
-          ref="tripPlannerRef"
-          :compare="compareTrip"
-          :show-route="showTripRoute"
-          @ask-about-trip="askAboutTrip"
-        />
-      </template>
-    </QwenAssistant>
+    />
 
     <div v-if="!cityMode && mapToolsOpen" class="panel-switch">
       <button @click="panelsVisible = !panelsVisible">
@@ -242,6 +259,7 @@ function toggleMapTools() {
 
 <style scoped>
 .platform-page { position: relative; width: 100vw; height: 100vh; overflow: hidden; color: #ecfaff; background: #06111d; }
+.map-tools-toggle.active { background: #08715f !important; color: #fff !important; border-color: #08715f !important; }
 .right-panels { position: absolute; z-index: 20; top: 78px; right: 20px; width: min(340px,calc(100vw - 40px)); max-height: calc(100vh - 132px); display: flex; flex-direction: column; gap: 10px; overflow-y: auto; scrollbar-width: none; transition: opacity .25s ease; }.right-panels::-webkit-scrollbar { display: none; }
 .data-panel { min-height: 0; width: 100%; }
 .panel-switch { position: absolute; z-index: 40; right: 24px; top: 52px; }

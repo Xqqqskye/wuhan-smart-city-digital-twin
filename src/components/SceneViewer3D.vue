@@ -10,7 +10,7 @@
         <button role="tab" :aria-selected="toolTab === 'draw'" :class="{ active: toolTab === 'draw' }" @click="openDrawingTools"><AppIcon name="draw" :size="16" />智能绘图</button>
       </div>
       <div v-show="toolTab === 'route'">
-        <TrafficCondition :map="map" />
+        <TrafficCondition ref="trafficConditionRef" :map="map" />
         <MobilityPoiLayer ref="mobilityPoiRef" :map="map" :active="isInCityView" />
         <RouteNavigator ref="routeNavigatorRef" :map="map" :active="showTools && toolTab === 'route'"
           :show-on-map="!itineraryMapActive" @trip-replaced="emit('trip-replaced')" @route-shown="emit('route-shown')" />
@@ -74,6 +74,7 @@ const markers = [];
 const markerRef = ref(null); // 新增
 const routeNavigatorRef = ref(null);
 const mobilityPoiRef = ref(null);
+const trafficConditionRef = ref(null);
 const threeDReady = ref(false);
 const toolTab = ref('route');
 const drawingToolsMounted = ref(false);
@@ -107,7 +108,7 @@ watch(isInCityView, (inCity) => {
 });
 const MapDrawingTools = defineAsyncComponent(() => import('@/components/MapDrawingTools.vue'));
 const MobilityPoiLayer = defineAsyncComponent(() => import('@/components/MobilityPoiLayer.vue'));
-const TrafficCondition = defineAsyncComponent(() => import('@/components/TrafficCondition.vue'));
+import TrafficCondition from '@/components/TrafficCondition.vue';
 
 const openDrawingTools = () => {
   drawingToolsMounted.value = true;
@@ -399,6 +400,23 @@ async function searchPlacesForAgent(query, near = '') {
   };
 }
 
+async function setTrafficLayers({ districts, realtime } = {}) {
+  ensureCityMode();
+  await nextTick();
+  const ctrl = trafficConditionRef.value;
+  if (!ctrl) return { message: '路况图层组件尚未就绪' };
+  const notes = [];
+  if (typeof districts === 'boolean') {
+    await ctrl.setDistrictsVisible(districts);
+    notes.push(`${districts ? '已显示' : '已隐藏'}武汉各区拥堵指数图层`);
+  }
+  if (typeof realtime === 'boolean') {
+    ctrl.setTrafficVisible(realtime);
+    notes.push(`${realtime ? '已开启' : '已关闭'}实时交通路况图层`);
+  }
+  return { message: notes.join('，') || '交通图层状态未变化', data: ctrl.getState() };
+}
+
 async function executeAgentAction(action) {
   const args = action?.args || {};
   switch (action?.type) {
@@ -426,6 +444,14 @@ async function executeAgentAction(action) {
       toolsCollapsed.value = false;
       await nextTick();
       return mobilityPoiRef.value?.setFacilities?.(args.kinds) || { message: '设施图层尚未就绪' };
+    }
+    case 'toggle_traffic_layer': {
+      const enabled = args.enabled !== false;
+      const layer = args.layer || 'districts';
+      return setTrafficLayers({
+        ...(layer === 'districts' || layer === 'both' ? { districts: enabled } : {}),
+        ...(layer === 'realtime' || layer === 'both' ? { realtime: enabled } : {})
+      });
     }
     case 'navigate':
       ensureCityMode();
@@ -616,6 +642,7 @@ defineExpose({
   flyToWuhan,
   compareTrip,
   showTripRoute,
+  setTrafficLayers,
   resize: updateViewport,
   executeAgentAction,
   getAgentContext

@@ -175,6 +175,35 @@
     map?.on('idle', restoreOverlays);
     restoreOverlays();
   }, { immediate: true });
+  const setDistrictsVisible = async (visible = true) => {
+    if (!map) return false;
+    if (visible && !districtData) {
+      if (loadingDistricts) return false;
+      loadingDistricts = true;
+      try {
+        districtRequest ||= import('../../mock/Wuhan_districts.json');
+        districtData = (await districtRequest).default;
+      } catch { districtRequest = null; return false; }
+      finally { loadingDistricts = false; }
+    }
+    districtsVisible.value = Boolean(visible);
+    syncDistricts();
+    return districtsVisible.value;
+  };
+
+  const setTrafficVisible = (visible = true) => {
+    if (!map) return false;
+    trafficVisible.value = Boolean(visible);
+    syncTraffic();
+    return trafficVisible.value;
+  };
+
+  defineExpose({
+    setDistrictsVisible,
+    setTrafficVisible,
+    getState: () => ({ districts: districtsVisible.value, realtime: trafficVisible.value })
+  });
+
   onBeforeUnmount(detachMap);
   </script>
   

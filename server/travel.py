@@ -6,7 +6,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from itertools import permutations
-from math import cos, radians
+from math import ceil, cos, radians
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Literal
@@ -15,12 +15,44 @@ from weakref import WeakKeyDictionary
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from server.state_graph import END, SQLiteCheckpointer, StateGraph
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env.local")
 logger = logging.getLogger("travel.agent")
 
 shared_http_client: httpx.AsyncClient | None = None
+_checkpointer: SQLiteCheckpointer | None = None
+TRAVEL_METRICS = {
+    "draftCalls": 0,
+    "confirmCalls": 0,
+    "scheduleMethods": {"Qwen": 0, "Qwen（自纠偏）": 0, "按距离编排": 0},
+    "totalRepairsAccepted": 0,
+}
+
+NODE_LABELS = {
+    "research_and_context": "地点调研智能体与环境智能体并发检索中…",
+    "schedule_draft": "行程编排智能体生成每日主题与候选组合…",
+    "evaluate_plan": "交通、酒旅与校验智能体并发算路与核对约束…",
+    "repair_step": "校验智能体检测到冲突，正在自动修订…",
+    "finalize": "汇总最终校验报告与检查点快照…",
+}
+
+
+def get_checkpointer() -> SQLiteCheckpointer:
+    global _checkpointer
+    if _checkpointer is None:
+        db_path = os.getenv("TRAVEL_CHECKPOINT_DB") or str(Path(__file__).resolve().parent / "travel_checkpoints.db")
+        _checkpointer = SQLiteCheckpointer(db_path)
+    return _checkpointer
+
+
+def set_checkpointer(instance: SQLiteCheckpointer | None) -> None:
+    """Allow tests to inject an in-memory SQLiteCheckpointer."""
+    global _checkpointer
+    _checkpointer = instance
 
 
 @asynccontextmanager
@@ -52,7 +84,19 @@ Category = Literal["attraction", "food", "hotel"]
 Money = Annotated[float, Field(ge=0, le=100000)]
 Point = tuple[Annotated[float, Field(ge=-180, le=180)], Annotated[float, Field(ge=-90, le=90)]]
 KINDS = {"attraction": "110000", "food": "050000", "hotel": "100000"}
+FOOD_MAIN_TYPES = "050100|050200"
 DEFAULT_COST = {"attraction": 60, "food": 50, "hotel": 180}
+_UNSUITABLE_FOOD_TYPE_PREFIXES = ("0504", "0505", "0506", "0507", "0508", "0509")
+_CANTEEN_RE = re.compile(r"食堂|职工餐厅|教工餐厅|学生餐厅|校区.*(?:餐厅|饭堂)|饭堂|宿舍|教学楼")
+_CASUAL_FOOD_RE = re.compile(
+    r"蜜雪冰城|古茗|茶百道|霸王茶姬|喜茶|奈雪|书亦|一点点|沪上阿姨|益禾堂|茶颜悦色|"
+    r"瑞幸|星巴克|库迪|Luckin|CoCo|麦当劳|肯德基|华莱士|塔斯汀|必胜客|汉堡王|德克士|"
+    r"沙县|杨国福|张亮|兰州拉面|黄焖鸡|绝味|周黑鸭|煌上煌|卤味|便利店|"
+    r"奶茶|果茶|茶饮|咖啡|饮品|甜品|烘焙|面包|蛋糕|冰淇淋|雪糕|冷饮|糖水|炸鸡"
+)
+_USER_CASUAL_FOOD_RE = re.compile(r"咖啡|奶茶|茶饮|甜品|小吃|快餐|面包|烘焙|饮品|早餐|早点|过早")
+_CONSECUTIVE_MEAL_PENALTY_M = 250
+_MIN_MEAL_SPACING_M = 600
 
 
 class TravelRequest(BaseModel):
@@ -94,6 +138,9 @@ class Place(BaseModel):
     hoursWeek: str = Field(default="", max_length=300)
     hoursDate: date | None = None
     duration: int | None = Field(default=None, ge=5, le=480)
+    estimatedCost: Money | None = None
+    rating: float | None = Field(default=None, ge=0, le=5)
+    typecode: str = Field(default="", max_length=20)
 
 
 class Day(BaseModel):
@@ -116,9 +163,14 @@ class Day(BaseModel):
 
 
 class Revision(BaseModel):
-    request: TravelRequest
-    days: list[Day] = Field(max_length=5)
+    threadId: str | None = Field(default=None, max_length=64)
+    request: TravelRequest | None = None
+    days: list[Day] | None = Field(default=None, max_length=5)
     candidates: list[Place] = Field(default_factory=list, max_length=70)
+
+
+class RollbackRequest(BaseModel):
+    checkpointId: str = Field(min_length=1, max_length=64)
 
 
 class DaySelection(BaseModel):
@@ -130,6 +182,15 @@ class DaySelection(BaseModel):
 
 class ModelSchedule(BaseModel):
     days: list[DaySelection] = Field(min_length=1, max_length=5)
+
+
+class AttractionDay(BaseModel):
+    theme: str = Field(default="", max_length=60)
+    attractions: list[str] = Field(min_length=1, max_length=3)
+
+
+class AttractionSchedule(BaseModel):
+    days: list[AttractionDay] = Field(min_length=1, max_length=5)
 
 
 class DiscoveryQuery(BaseModel):
@@ -191,7 +252,7 @@ async def amap(client, path, **params):
         next_at = _next_request_by_loop.get(loop, 0.0)
         if next_at > now:
             await asyncio.sleep(next_at - now)
-        _next_request_by_loop[loop] = loop.time() + .38
+        _next_request_by_loop[loop] = loop.time() + .22
     try:
         proxy = os.getenv("TRAVEL_AMAP_PROXY", "http://127.0.0.1:4173/api/amap").rstrip("/")
         response = None
@@ -235,37 +296,178 @@ def classify_venue(name, type_name):
     return "unknown"
 
 
-async def find_places(client, city, category, keyword="", limit=18):
+_poi_cache: dict[tuple, tuple[float, list[Place]]] = {}
+
+
+def infer_hotel_tier(request: TravelRequest) -> dict:
+    """Map user budget & preference keywords to an Amap lodging sub-category instead of unranked motels."""
+    pref = request.preferences or ""
+    if re.search(r"五星|奢华|高端|江景|度假|豪华", pref):
+        return {"tier": "luxury", "label": "高档/五星", "types": "100102", "keyword": "高端酒店", "cost": 480}
+    if re.search(r"民宿|客栈|青旅|江景房", pref):
+        return {"tier": "homestay", "label": "特色民宿", "types": "100200", "keyword": "特色民宿", "cost": 240}
+    if re.search(r"四星|舒适|品质|精选|亲子酒店", pref):
+        return {"tier": "comfort", "label": "舒适/四星", "types": "100103|100104", "keyword": "舒适酒店", "cost": 280}
+    if re.search(r"快捷|经济|便宜|平价", pref):
+        return {"tier": "value", "label": "经济商务", "types": "100104|100105", "keyword": "商务酒店", "cost": 180}
+    if request.budget is not None:
+        per_person_day = request.budget / max(1, request.days * request.travelers)
+        if per_person_day >= 700:
+            return {"tier": "luxury", "label": "高档/五星", "types": "100102", "keyword": "高端酒店", "cost": 480}
+        if per_person_day >= 380:
+            return {"tier": "comfort", "label": "舒适/四星", "types": "100103|100104", "keyword": "舒适酒店", "cost": 280}
+    return {"tier": "value", "label": "经济商务", "types": "100104|100105", "keyword": "商务酒店", "cost": 180}
+
+
+def _parse_positive_float(value, max_value=100000.0):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(str(value).strip())
+    except ValueError:
+        return None
+    if parsed <= 0 or parsed > max_value:
+        return None
+    return round(parsed, 2)
+
+
+def _is_dining_suitable(place: Place, allow_casual: bool = False) -> bool:
+    if place.category != "food":
+        return True
+    name = place.name or ""
+    address = place.address or ""
+    combined = f"{name} {address}"
+    if _CANTEEN_RE.search(combined):
+        return False
+    if not allow_casual:
+        if place.typecode and place.typecode.startswith(_UNSUITABLE_FOOD_TYPE_PREFIXES):
+            return False
+        if _CASUAL_FOOD_RE.search(name):
+            return False
+    return True
+
+
+def _wants_casual_food(request: TravelRequest) -> bool:
+    return bool(request.preferences and _USER_CASUAL_FOOD_RE.search(request.preferences))
+
+
+def _filter_food_candidates(places: list[Place], request: TravelRequest) -> list[Place]:
+    allow_casual = _wants_casual_food(request)
+    strict = [p for p in places if _is_dining_suitable(p, allow_casual=allow_casual)]
+    if strict:
+        return strict
+    no_canteen = [p for p in places if not _CANTEEN_RE.search(f"{p.name} {p.address}")]
+    return no_canteen or places
+
+
+_FREE_ATTRACTION_RE = re.compile(
+    r"碑林|纪念碑|广场|步行街|江滩|大桥|故居|旧址|纪念馆|博物馆|陈列馆|美术馆|图书馆|纪念园|陵园|街区|古镇|老街|公园"
+)
+_PAID_ATTRACTION_RE = re.compile(
+    r"黄鹤楼|欢乐谷|极地|海洋|动物园|植物园|水族馆|游船|两江游览|知音号|索道|观光塔|"
+    r"演艺|剧院|门票|温泉|滑雪|乐园|度假区|主题|水上|游乐|森林公园|湿地公园|磨山|樱园|"
+    r"长春观|归元寺|古德寺|宝通寺|寺庙|道观|蜡像馆"
+)
+_FREE_ATTRACTION_TYPE_PREFIXES = ("110101", "110102", "110204")
+_PAID_ATTRACTION_TYPE_PREFIXES = ("110103", "110104", "110105", "110205")
+
+
+def _is_likely_free_attraction(name: str, raw_type: str = "", typecode: str = "") -> bool:
+    combined = f"{name} {raw_type}"
+    if _PAID_ATTRACTION_RE.search(combined):
+        return False
+    if typecode and typecode.startswith(_PAID_ATTRACTION_TYPE_PREFIXES):
+        return False
+    if _FREE_ATTRACTION_RE.search(name):
+        return True
+    if typecode and typecode.startswith(_FREE_ATTRACTION_TYPE_PREFIXES):
+        return True
+    return False
+
+
+def _parse_pois(data, city, category):
+    places = {}
+    for item in data.get("pois", []):
+        try:
+            typecode = item.get("typecode")
+            typecode_str = typecode if isinstance(typecode, str) else ""
+            if category and typecode_str and not typecode_str.startswith(KINDS[category][:2]):
+                continue
+            business = item.get("business")
+            business = business if isinstance(business, dict) else {}
+            today = business.get("opentime_today")
+            week = business.get("opentime_week")
+            raw_type = str(item.get("type") or "")
+            estimated_cost = _parse_positive_float(business.get("cost"), max_value=100000.0)
+            if (category or "attraction") == "attraction" and estimated_cost is None:
+                if _is_likely_free_attraction(item["name"], raw_type, typecode_str):
+                    estimated_cost = 0.0
+            rating = _parse_positive_float(business.get("rating"), max_value=5.0)
+            place = Place(id=item["id"], name=item["name"], address=str(item.get("address") or "")[:200],
+                          category=category or "attraction", gcj=tuple(map(float, item["location"].split(","))),
+                          district=str(item.get("adname") or ""), city=str(item.get("cityname") or city),
+                          cityCode=str(item.get("citycode") or "")[:10],
+                          venue=classify_venue(item["name"], raw_type),
+                          hoursToday=today[:240] if isinstance(today, str) else "",
+                          hoursWeek=week[:300] if isinstance(week, str) else "",
+                          hoursDate=today_in_china() if isinstance(today, str) and today.strip() else None,
+                          estimatedCost=estimated_cost,
+                          rating=rating,
+                          typecode=typecode_str[:20])
+            places[place.id] = place
+        except (KeyError, TypeError, ValueError):
+            continue
+    return list(places.values())
+
+
+async def find_places(client, city, category, keyword="", limit=18, types_override=""):
+    cache_key = ("text", city, category, keyword, limit, types_override)
+    cached = _poi_cache.get(cache_key)
+    if cached and monotonic() - cached[0] < 300:
+        return list(cached[1])
     search = {"keywords": keyword} if keyword else {}
-    kind = {"types": KINDS[category]} if category else {}
+    resolved_types = types_override or (KINDS[category] if category else "")
+    kind = {"types": resolved_types} if resolved_types else {}
     try:
         data = await amap(client, "/v5/place/text", region=city, city_limit="true", page_size=limit,
                           show_fields="business", **search, **kind)
     except ProviderError:
         data = await amap(client, "/v3/place/text", city=city, citylimit="true", offset=limit,
                           extensions="base", **search, **kind)
-    places = {}
-    for item in data.get("pois", []):
-        try:
-            typecode = item.get("typecode")
-            if category and isinstance(typecode, str) and typecode and not typecode.startswith(KINDS[category][:2]):
-                continue
-            business = item.get("business")
-            business = business if isinstance(business, dict) else {}
-            today = business.get("opentime_today")
-            week = business.get("opentime_week")
-            place = Place(id=item["id"], name=item["name"], address=str(item.get("address") or "")[:200],
-                          category=category or "attraction", gcj=tuple(map(float, item["location"].split(","))),
-                          district=str(item.get("adname") or ""), city=str(item.get("cityname") or city),
-                          cityCode=str(item.get("citycode") or "")[:10],
-                          venue=classify_venue(item["name"], item.get("type", "")),
-                          hoursToday=today[:240] if isinstance(today, str) else "",
-                          hoursWeek=week[:300] if isinstance(week, str) else "",
-                          hoursDate=today_in_china() if isinstance(today, str) and today.strip() else None)
-            places[place.id] = place
-        except (KeyError, TypeError, ValueError):
-            continue
-    return list(places.values())
+    result = _parse_pois(data, city, category)
+    if len(_poi_cache) >= 128:
+        _poi_cache.pop(next(iter(_poi_cache)))
+    _poi_cache[cache_key] = (monotonic(), result)
+    return list(result)
+
+
+async def find_places_around(client, city, point, category, keyword="", types_override="", radius=3000, limit=6):
+    loc = f"{point[0]:.5f},{point[1]:.5f}"
+    cache_key = ("around", loc, category, keyword, types_override, radius, limit)
+    cached = _poi_cache.get(cache_key)
+    if cached and monotonic() - cached[0] < 300:
+        return list(cached[1])
+    params = {
+        "location": loc,
+        "radius": radius,
+        "page_size": limit,
+        "sortrule": "distance",
+        "show_fields": "business",
+    }
+    if keyword:
+        params["keywords"] = keyword
+    resolved_types = types_override or (KINDS[category] if category else "")
+    if resolved_types:
+        params["types"] = resolved_types
+    try:
+        data = await amap(client, "/v5/place/around", **params)
+    except ProviderError:
+        return []
+    result = _parse_pois(data, city, category)
+    if len(_poi_cache) >= 128:
+        _poi_cache.pop(next(iter(_poi_cache)))
+    _poi_cache[cache_key] = (monotonic(), result)
+    return list(result)
 
 
 def _extract_json_text(raw: str) -> str:
@@ -294,7 +496,7 @@ async def ask_qwen(client, prompt, payload, schema, retries=1):
     }
     for attempt in range(retries + 1):
         try:
-            response = await client.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=16, json=body)
+            response = await client.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=25, json=body)
             if response.status_code in {429, 500, 502, 503, 504} and attempt < retries:
                 await asyncio.sleep(0.4 * (attempt + 1))
                 continue
@@ -305,7 +507,7 @@ async def ask_qwen(client, prompt, payload, schema, retries=1):
             if isinstance(error, httpx.TimeoutException) and attempt < retries:
                 await asyncio.sleep(0.3 * (attempt + 1))
                 continue
-            logger.warning("ask_qwen failed (%s): %s", schema.__name__, error)
+            logger.warning("ask_qwen failed (%s): %r", schema.__name__, error)
             return None
     return None
 
@@ -345,8 +547,15 @@ def excluded(place, request):
 
 
 async def destination_agent(client, request, guides):
-    counts = {"attraction": min(25, max(12, request.days * 4)), "food": 16, "hotel": 10}
-    categories_task = asyncio.gather(*(find_places(client, request.city, category, limit=counts[category]) for category in KINDS))
+    hotel_tier = infer_hotel_tier(request)
+    food_types = "" if _wants_casual_food(request) else FOOD_MAIN_TYPES
+    counts = {"attraction": min(25, max(12, request.days * 4)), "food": 18, "hotel": 10}
+    categories_task = asyncio.gather(
+        find_places(client, request.city, "attraction", limit=counts["attraction"]),
+        find_places(client, request.city, "food", limit=counts["food"], types_override=food_types),
+        find_places(client, request.city, "hotel", keyword=hotel_tier["keyword"],
+                    limit=counts["hotel"], types_override=hotel_tier["types"]),
+    )
     queries_task = ask_qwen(
         client,
         '你是地点调研Agent。根据用户偏好为高德 POI 搜索提取具体检索词，输出 JSON：'
@@ -357,6 +566,8 @@ async def destination_agent(client, request, guides):
     ) if request.preferences or guides else asyncio.sleep(0)
     groups, queries = await asyncio.gather(categories_task, queries_task)
     candidates = dict(zip(KINDS, groups))
+    if not candidates["hotel"]:
+        candidates["hotel"] = await find_places(client, request.city, "hotel", limit=counts["hotel"])
 
     async def targeted(category, keyword):
         try:
@@ -366,7 +577,7 @@ async def destination_agent(client, request, guides):
 
     if queries:
         searches = [
-            *[( "attraction", term) for term in dict.fromkeys(queries.attractions)],
+            *[("attraction", term) for term in dict.fromkeys(queries.attractions)],
             *[("food", term) for term in dict.fromkeys(queries.food)],
             *[("hotel", term) for term in dict.fromkeys(queries.hotel)],
         ]
@@ -378,7 +589,9 @@ async def destination_agent(client, request, guides):
                     candidates[category] = list(
                         {place.id: place for place in [*found, *candidates[category]]}.values()
                     )[:limits[category]]
-    return {kind: [place for place in group if not excluded(place, request)] for kind, group in candidates.items()}
+    result = {kind: [place for place in group if not excluded(place, request)] for kind, group in candidates.items()}
+    result["food"] = _filter_food_candidates(result["food"], request)
+    return result
 
 
 def metres_between(left, right):
@@ -390,8 +603,16 @@ def closest(point, places):
     return min(places, key=lambda item: metres_between(point, item.gcj))
 
 
+def _centroid(points):
+    if not points:
+        return (114.3, 30.55)
+    return (sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points))
+
+
 def fallback_schedule(request, places):
     remaining = places["attraction"].copy()
+    food_pool = _filter_food_candidates(places["food"], request)
+    used_foods = set()
     for index in range(request.days):
         anchor = remaining.pop(0)
         attractions = [anchor.id]
@@ -399,11 +620,30 @@ def fallback_schedule(request, places):
             neighbor = closest(anchor.gcj, remaining)
             remaining.remove(neighbor)
             attractions.append(neighbor.id)
-        nearby_food = sorted(places["food"], key=lambda place: sum(
-            (coordinate - center) ** 2 for coordinate, center in zip(place.gcj, anchor.gcj)
-        ))
-        hotel = closest(anchor.gcj, places["hotel"]) if index < request.days - 1 else None
-        yield DaySelection(theme=anchor.district or anchor.name, attractions=attractions, meals=[item.id for item in nearby_food[:2]],
+        second = next((p for p in places["attraction"] if p.id == attractions[-1]), anchor)
+        lunch_anchor = _centroid([anchor.gcj, second.gcj])
+        ranked_lunch = sorted(
+            food_pool,
+            key=lambda p: (p.id in used_foods, metres_between(p.gcj, lunch_anchor) - (p.rating or 0) * 80),
+        )
+        meals = []
+        if ranked_lunch:
+            lunch = ranked_lunch[0]
+            meals.append(lunch.id)
+            used_foods.add(lunch.id)
+            dinner_candidates = [p for p in food_pool if p.id != lunch.id]
+            if dinner_candidates:
+                dinner_candidates.sort(
+                    key=lambda p: (
+                        p.id in used_foods,
+                        metres_between(p.gcj, lunch.gcj) < _MIN_MEAL_SPACING_M,
+                        metres_between(p.gcj, second.gcj) - (p.rating or 0) * 80,
+                    )
+                )
+                meals.append(dinner_candidates[0].id)
+                used_foods.add(dinner_candidates[0].id)
+        hotel = closest(second.gcj, places["hotel"]) if index < request.days - 1 else None
+        yield DaySelection(theme=anchor.district or anchor.name, attractions=attractions, meals=meals,
                            hotel=hotel.id if hotel else None)
 
 
@@ -429,87 +669,277 @@ def validate_model_schedule(model, request, by_id):
     return selection, None
 
 
-async def schedule_agent(client, request, places, weather, guides):
+def _validate_attraction_schedule(model: AttractionSchedule, request: TravelRequest, by_id: dict):
+    days = model.days
+    if len(days) != request.days:
+        return None, f"返回天数 {len(days)} 与请求天数 {request.days} 不一致"
+    ids = [item for day in days for item in day.attractions]
+    if len(ids) != len(set(ids)):
+        return None, "不同天或同日包含重复景点 ID"
+    for index, choice in enumerate(days, 1):
+        for item in choice.attractions:
+            if item not in by_id or by_id[item].category != "attraction":
+                return None, f"第 {index} 天景点 ID 无效：{item}"
+    return days, None
+
+
+async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[AttractionDay], places: dict, origin=None):
+    """Phase 2 (Spatial): first order each day's attractions into a clean open path, then attach
+    a quality lunch restaurant near the morning->afternoon transition and a spaced dinner restaurant
+    near the end of the day (or evening hotel), avoiding canteens and milk-tea/fast-food chains."""
+    by_id = {place.id: place for group in places.values() for place in group}
+    hotel_tier = infer_hotel_tier(request)
+    food_types = "" if _wants_casual_food(request) else FOOD_MAIN_TYPES
+    food_pref = ""
+    if request.preferences:
+        m = re.search(r"热干面|小龙虾|鄂菜|火锅|烧烤|小吃|咖啡|早茶|本帮|川菜|日料|西餐|甜品", request.preferences)
+        if m:
+            food_pref = m.group(0)
+
+    # Order attractions per day before placing lunch/dinner anchors along the route.
+    ordered_attractions = []
+    for day in day_plans:
+        attrs = [by_id[aid] for aid in day.attractions]
+        ordered = optimize_day_order(attrs, departure=origin if not ordered_attractions else None)
+        ordered_attractions.append(ordered)
+
+    lunch_anchors = [
+        _centroid([attrs[0].gcj, attrs[1].gcj]) if len(attrs) >= 2 else attrs[0].gcj
+        for attrs in ordered_attractions
+    ]
+    dinner_anchors = [attrs[-1].gcj for attrs in ordered_attractions]
+    midpoints = [
+        _centroid([ordered_attractions[i][-1].gcj, ordered_attractions[i + 1][0].gcj])
+        for i in range(len(ordered_attractions) - 1)
+    ]
+
+    lunch_tasks = [
+        find_places_around(client, request.city, anchor, "food", keyword=food_pref,
+                           types_override=food_types, radius=2000, limit=15)
+        for anchor in lunch_anchors
+    ]
+    dinner_tasks = [
+        find_places_around(client, request.city, anchor, "food", keyword=food_pref,
+                           types_override=food_types, radius=2000, limit=15)
+        for anchor in dinner_anchors
+    ]
+    hotel_tasks = [
+        find_places_around(client, request.city, mid, "hotel", keyword=hotel_tier["keyword"],
+                           types_override=hotel_tier["types"], radius=3500, limit=8)
+        for mid in midpoints
+    ]
+    around_results = await asyncio.gather(*lunch_tasks, *dinner_tasks, *hotel_tasks)
+    n_days = len(ordered_attractions)
+    lunch_results = around_results[:n_days]
+    dinner_results = around_results[n_days:2 * n_days]
+    nearby_hotels_per_day = around_results[2 * n_days:]
+
+    used_foods = set()
+    selections: list[DaySelection] = []
+    for idx, day in enumerate(day_plans):
+        attrs = ordered_attractions[idx]
+        hotel_place = None
+        hotel_id = None
+        if idx < request.days - 1:
+            mid = midpoints[idx]
+            hotel_pool = [p for p in [*nearby_hotels_per_day[idx], *places["hotel"]] if not excluded(p, request)]
+            unique_hotels = list({p.id: p for p in hotel_pool}.values())
+            unique_hotels.sort(key=lambda p: metres_between(p.gcj, mid))
+            if unique_hotels:
+                hotel_place = unique_hotels[0]
+                hotel_id = hotel_place.id
+                if hotel_place.id not in by_id:
+                    places["hotel"].append(hotel_place)
+                    by_id[hotel_place.id] = hotel_place
+
+        combined_food = [p for p in [*lunch_results[idx], *dinner_results[idx], *places["food"]] if not excluded(p, request)]
+        unique_food = _filter_food_candidates(list({p.id: p for p in combined_food}.values()), request)
+
+        def lunch_score(p: Place):
+            if len(attrs) >= 2:
+                base = metres_between(attrs[0].gcj, attrs[1].gcj)
+                detour = metres_between(attrs[0].gcj, p.gcj) + metres_between(p.gcj, attrs[1].gcj) - base
+            else:
+                detour = metres_between(attrs[0].gcj, p.gcj)
+            return (p.id in used_foods, detour - (p.rating or 0) * 80)
+
+        def dinner_score(p: Place, lunch: Place | None):
+            end_anchor = attrs[-1].gcj
+            if hotel_place:
+                base = metres_between(end_anchor, hotel_place.gcj)
+                detour = metres_between(end_anchor, p.gcj) + metres_between(p.gcj, hotel_place.gcj) - base
+            else:
+                detour = metres_between(end_anchor, p.gcj)
+            too_close = bool(lunch and metres_between(p.gcj, lunch.gcj) < _MIN_MEAL_SPACING_M)
+            return (p.id in used_foods, too_close, detour - (p.rating or 0) * 80)
+
+        chosen_meals: list[Place] = []
+        if unique_food:
+            lunch = min(unique_food, key=lunch_score)
+            chosen_meals.append(lunch)
+            used_foods.add(lunch.id)
+            if lunch.id not in by_id:
+                places["food"].append(lunch)
+                by_id[lunch.id] = lunch
+
+            remaining_food = [p for p in unique_food if p.id != lunch.id]
+            if remaining_food:
+                dinner = min(remaining_food, key=lambda p: dinner_score(p, lunch))
+                chosen_meals.append(dinner)
+                used_foods.add(dinner.id)
+                if dinner.id not in by_id:
+                    places["food"].append(dinner)
+                    by_id[dinner.id] = dinner
+
+        selections.append(DaySelection(
+            theme=day.theme,
+            attractions=[a.id for a in attrs],
+            meals=[m.id for m in chosen_meals],
+            hotel=hotel_id,
+        ))
+    return selections
+
+
+async def schedule_agent(client, request, places, weather, guides, origin=None):
     trip_dates = [request.startDate + timedelta(days=offset) for offset in range(request.days)]
 
-    def candidate_summary(place):
-        item = place.model_dump(include={"id", "name", "district", "gcj", "venue"})
+    def attraction_summary(place):
+        item = {"id": place.id, "name": place.name, "district": place.district, "venue": place.venue}
         closed_days = [day.isoformat() for day in trip_dates if opening_windows(place, day) == []]
         if closed_days:
             item["closedDays"] = closed_days
-        elif place.hoursWeek:
-            item["hours"] = place.hoursWeek[:80]
         return item
 
-    candidates = {category: [candidate_summary(place) for place in group] for category, group in places.items()}
+    # Phase 1: send ONLY compact attractions (~65% fewer tokens -> ~3x faster LLM response)
     by_id = {place.id: place for group in places.values() for place in group}
+    attractions_payload = [attraction_summary(place) for place in places["attraction"]]
     system_prompt = (
-        '你是行程编排 Agent。输出 JSON：{"days":[{"theme":"每日主题","attractions":["POI id"],'
-        '"meals":["POI id"],"hotel":"POI id 或 null"}]}。输出天数和请求一致。'
-        "根据旅行节奏、偏好和地理片区分组，降雨日优先室内，避开 closedDays 对应闭馆日和排除项。每天 1–3 个不重复景点、"
-        "1–2 个餐饮点。最后一天之前安排住宿。只引用真实候选 ID，不生成价格或营业时间。"
+        '你是行程编排 Agent。输出 JSON：{"days":[{"theme":"每日主题","attractions":["景点POI id"]}]}。'
+        "天数与请求一致；按同行政区/同片区聚合成每日核心景点（每天 2–3 个不重复景点，轻松节奏 1–2 个），"
+        "降雨日优先室内（venue=indoor），避开 closedDays 闭馆日。只引用提供的景点 id。"
     )
     payload = {
-        "request": request.model_dump(mode="json"),
-        "weather": list(weather.values()),
-        "referencePerPerson": DEFAULT_COST,
-        "candidates": candidates,
-        "guides": guides,
+        "city": request.city,
+        "days": request.days,
+        "pace": request.pace,
+        "preferences": request.preferences,
+        "weather": [{"date": w.get("date"), "label": w.get("label"), "severe": w.get("severe")} for w in weather.values()],
+        "attractions": attractions_payload,
+        "guides": [{"title": g["title"], "text": g["text"][:140]} for g in guides[:2]],
     }
-    model = await ask_qwen(client, system_prompt, payload, ModelSchedule)
+    model = await ask_qwen(client, system_prompt, payload, AttractionSchedule)
     if model:
-        selection, err = validate_model_schedule(model, request, by_id)
-        if selection:
-            return selection, "Qwen"
-        # One-shot validation-guided self-correction before falling back.
+        chosen_days, err = _validate_attraction_schedule(model, request, by_id)
+        if chosen_days:
+            selections = await _attach_nearby_meals_and_hotels(client, request, chosen_days, places, origin=origin)
+            return selections, "Qwen"
         logger.info("schedule_agent validation failed (%s); attempting 1-shot self-correction", err)
-        repair_payload = {
-            **payload,
-            "previousDraft": model.model_dump(mode="json"),
-            "validationError": err,
-        }
         repaired = await ask_qwen(
             client,
-            system_prompt + " 请严格修复 previousDraft 中的 validationError，仅引用 candidates 中的真实 ID。",
-            repair_payload,
-            ModelSchedule,
+            system_prompt + " 请严格修复 previousDraft 中的 validationError，仅引用 attractions 中的真实 id。",
+            {**payload, "previousDraft": model.model_dump(mode="json"), "validationError": err},
+            AttractionSchedule,
             retries=0,
         )
         if repaired:
-            selection, err2 = validate_model_schedule(repaired, request, by_id)
-            if selection:
-                return selection, "Qwen（自纠偏）"
+            chosen_days, err2 = _validate_attraction_schedule(repaired, request, by_id)
+            if chosen_days:
+                selections = await _attach_nearby_meals_and_hotels(client, request, chosen_days, places, origin=origin)
+                return selections, "Qwen（自纠偏）"
             logger.warning("schedule_agent self-correction failed: %s", err2)
     return list(fallback_schedule(request, places)), "按距离编排"
 
 
-def shortest_attraction_order(stops, departure=None, pinned=()):
-    positions = [index for index, stop in enumerate(stops) if stop.category == "attraction" and stop.id not in pinned]
-    if not 2 <= len(positions) <= 4:
+def _route_cost(candidate, departure=None, hotel_tail=None, has_attractions=False):
+    full = [*candidate, hotel_tail] if hotel_tail else list(candidate)
+    path = [departure, *full] if departure else full
+    dist = sum(metres_between(left.gcj, right.gcj) for left, right in zip(path, path[1:]))
+    # Soft penalty keeps meals separated along roughly equal paths without forcing long zig-zags.
+    if has_attractions:
+        adj_meals = sum(
+            1 for left, right in zip(candidate, candidate[1:])
+            if left.category == "food" and right.category == "food"
+        )
+        dist += adj_meals * _CONSECUTIVE_MEAL_PENALTY_M
+    return dist, full
+
+
+def optimize_day_order(stops, departure=None, pinned=()):
+    """Optimize the visiting order of all non-pinned, non-hotel stops (attractions AND meals)
+    to minimize open-path travel distance with a soft preference against back-to-back meals."""
+    hotel_tail = stops[-1] if stops and stops[-1].category == "hotel" and stops[-1].id not in pinned else None
+    core = stops[:-1] if hotel_tail else list(stops)
+    positions = [index for index, stop in enumerate(core) if stop.id not in pinned]
+    if len(positions) < 2:
         return stops
-    best, distance = stops, float("inf")
-    for group in permutations(stops[index] for index in positions):
-        candidate = stops.copy()
-        for index, place in zip(positions, group):
+    has_attractions = any(stop.category == "attraction" for stop in core)
+
+    if len(positions) <= 6:
+        best, best_score = stops, float("inf")
+        for group in permutations(core[index] for index in positions):
+            candidate = core.copy()
+            for index, place in zip(positions, group):
+                candidate[index] = place
+            score, full = _route_cost(candidate, departure, hotel_tail, has_attractions)
+            if score < best_score:
+                best, best_score = full, score
+        return best
+
+    # For > 6 movable stops, use multi-start nearest-neighbor followed by 2-opt refinement.
+    movable = [core[index] for index in positions]
+
+    def eval_order(items):
+        candidate = core.copy()
+        for index, place in zip(positions, items):
             candidate[index] = place
-        path = [departure, *candidate] if departure else candidate
-        ghost_distance = sum(metres_between(left.gcj, right.gcj) for left, right in zip(path, path[1:]))
-        if ghost_distance < distance:
-            best, distance = candidate, ghost_distance
-    return best
+        return _route_cost(candidate, departure, hotel_tail, has_attractions)
+
+    starts = [None] if departure is not None else range(len(movable))
+    best_score, best_full = float("inf"), stops
+    for start_idx in starts:
+        unvisited = list(movable)
+        order = []
+        anchor = departure
+        if start_idx is not None:
+            first = unvisited.pop(start_idx)
+            order.append(first)
+            anchor = first
+        while unvisited:
+            nxt = min(unvisited, key=lambda p: metres_between(anchor.gcj, p.gcj))
+            unvisited.remove(nxt)
+            order.append(nxt)
+            anchor = nxt
+        cur_score, cur_full = eval_order(order)
+        improved = True
+        while improved:
+            improved = False
+            for i in range(len(order) - 1):
+                for j in range(i + 1, len(order)):
+                    trial = order[:i] + list(reversed(order[i:j + 1])) + order[j + 1:]
+                    score, full = eval_order(trial)
+                    if score < cur_score:
+                        order, cur_score, cur_full = trial, score, full
+                        improved = True
+        if cur_score < best_score:
+            best_score, best_full = cur_score, cur_full
+    return best_full
+
+
+def shortest_attraction_order(stops, departure=None, pinned=()):
+    return optimize_day_order(stops, departure, pinned)
 
 
 def assemble_days(request, selection, places, origin):
     by_id = {item.id: item for group in places.values() for item in group}
     days = []
     for offset, choice in enumerate(selection):
-        stops = [by_id[choice.attractions[0]], by_id[choice.meals[0]], *[by_id[item] for item in choice.attractions[1:]]]
+        stops = [by_id[choice.attractions[0]], *[by_id[item] for item in choice.meals[:1]], *[by_id[item] for item in choice.attractions[1:]]]
         stops.extend(by_id[item] for item in choice.meals[1:])
-        if offset < request.days - 1:
+        if offset < request.days - 1 and choice.hotel:
             stops.append(by_id[choice.hotel])
         departure = origin if offset == 0 else next((stop for stop in reversed(days[-1].stops) if stop.category == "hotel"), None)
         days.append(Day(date=request.startDate + timedelta(days=offset), theme=choice.theme,
-                        stops=shortest_attraction_order(stops, departure), departure=departure))
+                        stops=optimize_day_order(stops, departure), departure=departure))
     return days
 
 
@@ -693,6 +1123,8 @@ def budget_agent(request, days, legs, quotes):
     tolls, reserves, unknown = 0.0, 0.0, 0
     daily = []
     provenance = {"用户填写": 0.0, "库存接口": 0.0, "参考单价": 0.0}
+    hotel_tier_cost = infer_hotel_tier(request)["cost"]
+    rooms = max(1, ceil(request.travelers / 2))
     for day, segments in zip(days, legs):
         subtotal = dict.fromkeys(DEFAULT_COST, 0.0)
         for place in day.stops:
@@ -701,10 +1133,16 @@ def budget_agent(request, days, legs, quotes):
                 amount, source = place.cost, "用户填写"
             elif quote and quote.amount is not None and quote.available is not False:
                 amount, source = quote.amount, "库存接口"
+            elif place.estimatedCost is not None:
+                amount, source = place.estimatedCost, "参考单价"
+            elif place.category == "hotel":
+                amount, source = hotel_tier_cost, "参考单价"
             else:
                 amount, source = DEFAULT_COST[place.category], "参考单价"
-            subtotal[place.category] += amount * request.travelers
-            provenance[source] += amount * request.travelers
+            # Inventory quotes are per-person (per adapter contract); hotel room rates scale by room count (2 guests/room).
+            multiplier = rooms if place.category == "hotel" and source != "库存接口" else request.travelers
+            subtotal[place.category] += amount * multiplier
+            provenance[source] += amount * multiplier
         for kind in subtotal:
             categories[kind] += subtotal[kind]
         # Amap returns a per-passenger transit fare and a per-vehicle driving toll.
@@ -720,6 +1158,7 @@ def budget_agent(request, days, legs, quotes):
     return {"breakdown": breakdown, "total": total, "daily": daily,
             "provenance": {key: round(value, 2) for key, value in provenance.items()},
             "perPerson": round(total / request.travelers, 2), "unknownTolls": unknown,
+            "rooms": rooms, "hotelTierCost": hotel_tier_cost,
             "difference": round(request.budget - total, 2) if request.budget is not None else None}
 
 
@@ -955,13 +1394,24 @@ def _detour_saving(day, index):
     return 0
 
 
-def _effective_unit_cost(day, place, quotes):
+def _effective_unit_cost(day, place, quotes, request=None):
     if place.cost is not None:
         return place.cost
     quote = (quotes or {}).get((day.date, place.id))
     if quote and quote.amount is not None and quote.available is not False:
         return quote.amount
+    if place.estimatedCost is not None:
+        return place.estimatedCost
+    if place.category == "hotel" and request is not None:
+        return infer_hotel_tier(request)["cost"]
     return DEFAULT_COST[place.category]
+
+
+def _optimize_unpinned_draft_days(state: WorkflowState) -> None:
+    """Ensure stale or manually loaded drafts without pinned/locked stops don't keep zig-zag orders."""
+    for day in state.days:
+        if day.locked == 0 and not day.pinned:
+            day.stops = optimize_day_order(day.stops, day.departure)
 
 
 def proposed_repair(state, issues, restricted_day=None, attempted=(), quotes=None):
@@ -1080,7 +1530,7 @@ async def confirm(client, state, repair=False, restricted_day=None, max_repairs=
 
 @app.get("/api/travel/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "graph": "state_graph_sqlite"}
 
 
 @app.get("/api/travel/places")
@@ -1093,71 +1543,391 @@ async def search(city: Annotated[str, Query(min_length=2, max_length=40)], categ
             raise HTTPException(502, str(error)) from error
 
 
+def _serialize_workflow_state(
+    state: WorkflowState,
+    *,
+    method: str = "",
+    phase: str = "draft",
+    result: dict | None = None,
+    repairs: list | None = None,
+) -> dict:
+    return {
+        "request": state.request.model_dump(mode="json"),
+        "days": [day.model_dump(mode="json") for day in state.days],
+        "candidates": [place.model_dump(mode="json") for place in state.candidates],
+        "weather": state.weather,
+        "guides": state.guides,
+        "trace": state.trace[-24:],
+        "method": method,
+        "phase": phase,
+        "result": result,
+        "repairs": repairs or [],
+    }
+
+
+def _deserialize_workflow_state(snapshot: dict) -> WorkflowState:
+    return WorkflowState(
+        request=TravelRequest.model_validate(snapshot["request"]),
+        days=[Day.model_validate(item) for item in snapshot.get("days", [])],
+        candidates=[Place.model_validate(item) for item in snapshot.get("candidates", [])],
+        weather=snapshot.get("weather") or {},
+        guides=snapshot.get("guides") or [],
+        trace=list(snapshot.get("trace") or []),
+    )
+
+
+def _checkpoint_summaries(cp: SQLiteCheckpointer, thread_id: str) -> list[dict]:
+    return [
+        {
+            "checkpointId": rec.checkpoint_id,
+            "step": rec.step,
+            "node": rec.node,
+            "nextNode": rec.next_node,
+            "status": rec.status,
+            "label": rec.metadata.get("label") or rec.node,
+            "phase": rec.state.get("phase", "draft"),
+            "createdAt": rec.created_at,
+        }
+        for rec in cp.list_history(thread_id, limit=12)
+    ]
+
+
+def _plan_response_from_snapshot(
+    snapshot: dict,
+    *,
+    thread_id: str | None = None,
+    checkpoint_id: str | None = None,
+    graph_status: str = "completed",
+    next_node: str = END,
+    checkpoints: list[dict] | None = None,
+) -> dict:
+    phase = snapshot.get("phase", "draft")
+    result = snapshot.get("result")
+    base = {
+        "request": snapshot.get("request"),
+        "method": snapshot.get("method", ""),
+        "phase": phase,
+        "candidates": snapshot.get("candidates", []),
+        "guides": snapshot.get("guides", []),
+        "trace": snapshot.get("trace", []),
+        "repairs": snapshot.get("repairs", []),
+        "threadId": thread_id,
+        "checkpointId": checkpoint_id,
+        "graphStatus": graph_status,
+        "nextNode": next_node,
+        "checkpoints": checkpoints or [],
+    }
+    if phase == "confirmed" and isinstance(result, dict):
+        return {**result, **base, "phase": "confirmed"}
+    return {
+        **base,
+        "days": [{**day, "legs": []} for day in snapshot.get("days", [])],
+        "status": "draft",
+        "budget": None,
+        "issues": [],
+        "weather": list((snapshot.get("weather") or {}).values()),
+    }
+
+
+def build_travel_graph(client, cp: SQLiteCheckpointer | None) -> StateGraph:
+    """Directed StateGraph:
+    research_and_context -> schedule_draft -> [HITL interrupt] -> evaluate_plan
+    -> (repair_step loop | finalize) -> END
+    """
+
+    async def research_and_context_node(gstate: dict):
+        request = TravelRequest.model_validate(gstate["request"])
+        guides = guide_context(request)
+        try:
+            places, weather = await asyncio.gather(
+                destination_agent(client, request, guides),
+                context_agent(client, request),
+            )
+            origins = await find_places(client, request.city, None, request.origin, limit=4) if request.origin else []
+        except ProviderError as error:
+            raise HTTPException(502, str(error)) from error
+        if request.origin and not origins:
+            raise HTTPException(422, "目的地市内未找到该出发点，请输入明确地点或从首个景点开始。")
+        if len(places["attraction"]) < request.days or not places["food"] or (request.days > 1 and not places["hotel"]):
+            raise HTTPException(422, "目的地候选地点不足。请核对城市、排除项或缩短行程。")
+        return {
+            "_places_by_cat": {k: [p.model_dump(mode="json") for p in v] for k, v in places.items()},
+            "_origin": origins[0].model_dump(mode="json") if origins else None,
+            "candidates": [p.model_dump(mode="json") for group in places.values() for p in group],
+            "weather": weather,
+            "guides": guides,
+        }
+
+    async def schedule_draft_node(gstate: dict):
+        request = TravelRequest.model_validate(gstate["request"])
+        places = {k: [Place.model_validate(p) for p in v] for k, v in gstate.pop("_places_by_cat").items()}
+        origin_raw = gstate.pop("_origin", None)
+        origin = Place.model_validate(origin_raw) if origin_raw else None
+        weather = gstate.get("weather") or {}
+        guides = gstate.get("guides") or []
+        selection, method = await schedule_agent(client, request, places, weather, guides, origin=origin)
+        TRAVEL_METRICS["draftCalls"] += 1
+        TRAVEL_METRICS["scheduleMethods"][method] = TRAVEL_METRICS["scheduleMethods"].get(method, 0) + 1
+        days = assemble_days(request, selection, places, origin)
+        state = WorkflowState(
+            request=request,
+            days=days,
+            weather=weather,
+            guides=guides,
+            candidates=[p for group in places.values() for p in group],
+        )
+        trace(state, "主管智能体", f"确认 {request.city} · {request.days} 天 · {request.travelers} 人")
+        trace(state, "地点调研智能体", f"收集 {len(state.candidates)} 个高德候选，匹配 {len(guides)} 条已配置攻略")
+        trace(state, "环境智能体", f"查询天气，当前取得 {len(weather)} 天预报")
+        trace(state, "行程规划智能体", f"{method}安排每日主题和核心地点")
+        return _serialize_workflow_state(state, method=method, phase="draft")
+
+    async def evaluate_plan_node(gstate: dict):
+        state = _deserialize_workflow_state(gstate)
+        if not state.weather:
+            state.weather = await context_agent(client, state.request)
+            trace(state, "环境智能体", f"取得 {len(state.weather)} 天预报，按日期校验户外安排")
+        result, quotes = await _evaluate_with_quotes(client, state)
+        trace(state, "交通智能体", "计算每日相邻站点的道路耗时与交通费用")
+        trace(
+            state,
+            "酒旅与票务智能体",
+            "按日期核对报价、库存及预约要求"
+            if os.getenv("TRAVEL_INVENTORY_URL")
+            else "门票与住宿采用参考价，库存和预约状态待核实",
+        )
+        gstate["_quotes"] = quotes
+        gstate["_attempted"] = {stop_sequence(state.days)}
+        gstate["_repair_attempts"] = 0
+        return {
+            **_serialize_workflow_state(
+                state,
+                method=gstate.get("method", ""),
+                phase="confirmed",
+                result=result,
+                repairs=[],
+            ),
+            "_quotes": quotes,
+            "_attempted": {stop_sequence(state.days)},
+            "_repair_attempts": 0,
+        }
+
+    def route_after_evaluate(gstate: dict) -> str:
+        if not gstate.get("_repair_enabled", False):
+            return "finalize"
+        max_repairs = gstate.get("_max_repairs", 3)
+        max_attempts = gstate.get("_max_attempts", 6)
+        if len(gstate.get("repairs", [])) >= max_repairs or gstate.get("_repair_attempts", 0) >= max_attempts:
+            return "finalize"
+        state = _deserialize_workflow_state(gstate)
+        proposal = proposed_repair(
+            state,
+            gstate["result"]["issues"],
+            gstate.get("_restricted_day"),
+            gstate.get("_attempted", set()),
+            quotes=gstate.get("_quotes"),
+        )
+        if proposal is None:
+            return "finalize"
+        gstate["_next_proposal"] = proposal
+        return "repair_step"
+
+    async def repair_step_node(gstate: dict):
+        state = _deserialize_workflow_state(gstate)
+        old_days = state.days
+        candidate_days, day, reason = gstate.pop("_next_proposal")
+        attempted = set(gstate.get("_attempted", set()))
+        attempted.add(stop_sequence(candidate_days))
+        attempts = gstate.get("_repair_attempts", 0) + 1
+        state.days = candidate_days
+        updated, updated_quotes = await _evaluate_with_quotes(client, state)
+        previous = gstate["result"]
+        repairs = list(gstate.get("repairs", []))
+        if better_repair(previous, updated):
+            before = {place.id: place.name for place in old_days[day - 1].stops}
+            after = {place.id: place.name for place in state.days[day - 1].stops}
+            repairs.append({
+                "day": day,
+                "reason": reason,
+                "removed": [before[key] for key in before.keys() - after.keys()],
+                "added": [after[key] for key in after.keys() - before.keys()],
+            })
+            return {
+                **_serialize_workflow_state(
+                    state,
+                    method=gstate.get("method", ""),
+                    phase="confirmed",
+                    result=updated,
+                    repairs=repairs,
+                ),
+                "_quotes": updated_quotes,
+                "_attempted": attempted,
+                "_repair_attempts": attempts,
+            }
+        # Reject non-improving candidate and keep previous state.
+        state.days = old_days
+        return {
+            "_attempted": attempted,
+            "_repair_attempts": attempts,
+        }
+
+    async def finalize_node(gstate: dict):
+        # Strip transient non-JSON fields before SQLite checkpoint write.
+        for transient in ("_quotes", "_attempted", "_repair_attempts", "_repair_enabled",
+                          "_restricted_day", "_max_repairs", "_max_attempts", "_next_proposal"):
+            gstate.pop(transient, None)
+        state = _deserialize_workflow_state(gstate)
+        result = gstate["result"]
+        repairs = gstate.get("repairs", [])
+        TRAVEL_METRICS["confirmCalls"] += 1
+        TRAVEL_METRICS["totalRepairsAccepted"] += len(repairs)
+        trace(state, "校验智能体", f"发现 {score(result)[0]} 项冲突，自动修订 {len(repairs)} 次")
+        return _serialize_workflow_state(
+            state,
+            method=gstate.get("method", ""),
+            phase="confirmed",
+            result=result,
+            repairs=repairs,
+        )
+
+    graph = StateGraph(checkpointer=cp)
+    graph.add_node("research_and_context", research_and_context_node)
+    graph.add_node("schedule_draft", schedule_draft_node)
+    graph.add_node("evaluate_plan", evaluate_plan_node)
+    graph.add_node("repair_step", repair_step_node)
+    graph.add_node("finalize", finalize_node)
+    graph.set_entry_point("research_and_context")
+    graph.add_edge("research_and_context", "schedule_draft")
+    graph.add_edge("schedule_draft", "evaluate_plan")
+    graph.add_conditional_edges("evaluate_plan", route_after_evaluate)
+    graph.add_conditional_edges("repair_step", route_after_evaluate)
+    graph.add_edge("finalize", END)
+    return graph.compile(interrupt_before=["evaluate_plan"])
+
+
 async def build_draft(client, request):
-    guides = guide_context(request)
-    try:
-        places, weather = await asyncio.gather(destination_agent(client, request, guides), context_agent(client, request))
-        origins = await find_places(client, request.city, None, request.origin, limit=4) if request.origin else []
-    except ProviderError as error:
-        raise HTTPException(502, str(error)) from error
-    if request.origin and not origins:
-        raise HTTPException(422, "目的地市内未找到该出发点，请输入明确地点或从首个景点开始。")
-    if len(places["attraction"]) < request.days or not places["food"] or (request.days > 1 and not places["hotel"]):
-        raise HTTPException(422, "目的地候选地点不足。请核对城市、排除项或缩短行程。")
-    selection, method = await schedule_agent(client, request, places, weather, guides)
-    state = WorkflowState(request=request, days=assemble_days(request, selection, places, origins[0] if origins else None),
-                          weather=weather, guides=guides, candidates=[place for group in places.values() for place in group])
-    trace(state, "主管智能体", f"确认 {request.city} · {request.days} 天 · {request.travelers} 人")
-    trace(state, "地点调研智能体", f"收集 {len(state.candidates)} 个高德候选，匹配 {len(guides)} 条已配置攻略")
-    trace(state, "环境智能体", f"查询天气，当前取得 {len(weather)} 天预报")
-    trace(state, "行程规划智能体", f"{method}安排每日主题和核心地点")
-    return state, method
+    graph = build_travel_graph(client, None)
+    run = await graph.ainvoke({"request": request.model_dump(mode="json")}, respect_interrupts=True)
+    return _deserialize_workflow_state(run.state), run.state.get("method", "")
 
 
-def restore_state(revision):
-    request = revision.request
-    if len(revision.days) != request.days or any(
-        item.date != request.startDate + timedelta(days=index) for index, item in enumerate(revision.days)
+def restore_state(revision: Revision):
+    cp = get_checkpointer()
+    snapshot = None
+    if revision.threadId:
+        latest = cp.get_latest(revision.threadId)
+        if latest is None:
+            raise HTTPException(404, "未找到对应的行程会话，请重新生成行程。")
+        snapshot = latest.state
+    request = revision.request or (TravelRequest.model_validate(snapshot["request"]) if snapshot else None)
+    days = revision.days if revision.days is not None else (
+        [Day.model_validate(item) for item in snapshot.get("days", [])] if snapshot else None
+    )
+    if request is None or days is None:
+        raise HTTPException(422, "请提供完整的行程参数或有效的 threadId。")
+    if len(days) != request.days or any(
+        item.date != request.startDate + timedelta(days=index) for index, item in enumerate(days)
     ):
         raise HTTPException(422, "行程日期与计划不一致。")
-    return WorkflowState(request=request, days=revision.days, candidates=revision.candidates)
+    candidates = revision.candidates or (
+        [Place.model_validate(item) for item in snapshot.get("candidates", [])] if snapshot else []
+    )
+    weather = (snapshot.get("weather") or {}) if snapshot else {}
+    guides = (snapshot.get("guides") or []) if snapshot else []
+    existing_trace = list(snapshot.get("trace") or []) if snapshot else []
+    method = snapshot.get("method", "") if snapshot else ""
+    return WorkflowState(request=request, days=days, candidates=candidates, weather=weather, guides=guides, trace=existing_trace), method
+
+
+async def _run_confirm_graph(client, state: WorkflowState, *, thread_id: str | None, method: str,
+                             repair: bool, restricted_day: int | None = None, label: str = "确认并校验行程"):
+    cp = get_checkpointer()
+    graph = build_travel_graph(client, cp)
+    initial = {
+        **_serialize_workflow_state(state, method=method, phase="draft"),
+        "_repair_enabled": repair,
+        "_restricted_day": restricted_day,
+    }
+    run = await graph.ainvoke(
+        initial,
+        thread_id=thread_id,
+        start_node="evaluate_plan",
+        resume=False,
+        respect_interrupts=False,
+        metadata={"label": label},
+    )
+    return _plan_response_from_snapshot(
+        run.state,
+        thread_id=run.thread_id,
+        checkpoint_id=run.checkpoint_id,
+        graph_status=run.status,
+        next_node=run.next_node,
+        checkpoints=_checkpoint_summaries(cp, run.thread_id),
+    )
 
 
 @app.post("/api/travel/draft")
 async def draft(request: TravelRequest):
+    cp = get_checkpointer()
     async with get_http_client() as client:
-        state, method = await build_draft(client, request)
-        return {"days": [{**day.model_dump(mode="json"), "legs": []} for day in state.days],
-                "method": method, "phase": "draft", "status": "draft", "budget": None, "issues": [],
-                "weather": list(state.weather.values()), "candidates": state.candidates,
-                "guides": state.guides, "trace": state.trace, "repairs": []}
+        graph = build_travel_graph(client, cp)
+        run = await graph.ainvoke(
+            {"request": request.model_dump(mode="json")},
+            respect_interrupts=True,
+            metadata={"label": "生成行程骨架（等待确认）"},
+        )
+        return _plan_response_from_snapshot(
+            run.state,
+            thread_id=run.thread_id,
+            checkpoint_id=run.checkpoint_id,
+            graph_status=run.status,
+            next_node=run.next_node,
+            checkpoints=_checkpoint_summaries(cp, run.thread_id),
+        )
 
 
 @app.post("/api/travel/generate")
 async def generate(request: TravelRequest):
+    cp = get_checkpointer()
     async with get_http_client() as client:
-        state, method = await build_draft(client, request)
-        return {**await confirm(client, state, repair=True), "method": method,
-                "candidates": state.candidates, "guides": state.guides}
+        graph = build_travel_graph(client, cp)
+        run = await graph.ainvoke(
+            {"request": request.model_dump(mode="json"), "_repair_enabled": True},
+            respect_interrupts=False,
+            metadata={"label": "一键生成并校验行程"},
+        )
+        return _plan_response_from_snapshot(
+            run.state,
+            thread_id=run.thread_id,
+            checkpoint_id=run.checkpoint_id,
+            graph_status=run.status,
+            next_node=run.next_node,
+            checkpoints=_checkpoint_summaries(cp, run.thread_id),
+        )
 
 
 @app.post("/api/travel/confirm")
 async def confirm_draft(revision: Revision):
-    state = restore_state(revision)
+    state, method = restore_state(revision)
+    _optimize_unpinned_draft_days(state)
     async with get_http_client() as client:
-        return await confirm(client, state, repair=True)
+        return await _run_confirm_graph(
+            client, state, thread_id=revision.threadId, method=method, repair=True, label="确认骨架并校验"
+        )
 
 
 @app.post("/api/travel/recalculate")
 async def recalculate(revision: Revision):
-    state = restore_state(revision)
+    state, method = restore_state(revision)
     async with get_http_client() as client:
-        return await confirm(client, state)
+        return await _run_confirm_graph(
+            client, state, thread_id=revision.threadId, method=method, repair=False, label="手动编辑重算"
+        )
 
 
 @app.post("/api/travel/replace")
 async def replace_stop(revision: ReplaceRequest):
-    state = restore_state(revision)
+    state, method = restore_state(revision)
     if revision.day > len(state.days):
         raise HTTPException(422, "所选日期不存在。")
     day = state.days[revision.day - 1]
@@ -1187,14 +1957,41 @@ async def replace_stop(revision: ReplaceRequest):
         state.days[revision.day - 1] = day.model_copy(update={"stops": stops, "pinned": pinned})
         trace(state, "地点调研智能体", f"{old.name}更新为{replacement.name}")
         if not revision.confirmed:
-            return {"days": [{**item.model_dump(mode="json"), "legs": []} for item in carry_departures(state.days)],
-                    "trace": state.trace}
-        return await confirm(client, state)
+            cp = get_checkpointer()
+            state.days = carry_departures(state.days)
+            snap = _serialize_workflow_state(state, method=method, phase="draft")
+            rec = None
+            if revision.threadId:
+                latest = cp.get_latest(revision.threadId)
+                rec = cp.put(
+                    revision.threadId,
+                    node="replace_draft_stop",
+                    next_node="evaluate_plan",
+                    status="interrupted",
+                    state=snap,
+                    metadata={"label": f"骨架替换：{old.name}→{replacement.name}"},
+                    parent_id=latest.checkpoint_id if latest else None,
+                )
+            return {
+                "days": [{**item.model_dump(mode="json"), "legs": []} for item in state.days],
+                "trace": state.trace,
+                "threadId": revision.threadId,
+                "checkpointId": rec.checkpoint_id if rec else None,
+                "checkpoints": _checkpoint_summaries(cp, revision.threadId) if revision.threadId else [],
+            }
+        return await _run_confirm_graph(
+            client,
+            state,
+            thread_id=revision.threadId,
+            method=method,
+            repair=False,
+            label=f"替换地点：{old.name}→{replacement.name}",
+        )
 
 
 @app.post("/api/travel/delay")
 async def delay_day(revision: DelayRequest):
-    state = restore_state(revision)
+    state, method = restore_state(revision)
     if revision.day > len(state.days):
         raise HTTPException(422, "所选日期不存在。")
     day = state.days[revision.day - 1]
@@ -1204,4 +2001,198 @@ async def delay_day(revision: DelayRequest):
     state.days[revision.day - 1] = day.model_copy(update={"locked": locked, "startAt": revision.startAt})
     trace(state, "主管智能体", f"锁定第 {revision.day} 天已完成的 {locked} 站，从 {revision.startAt:%H:%M} 重排剩余行程")
     async with get_http_client() as client:
-        return await confirm(client, state, repair=True, restricted_day=revision.day)
+        return await _run_confirm_graph(
+            client,
+            state,
+            thread_id=revision.threadId,
+            method=method,
+            repair=True,
+            restricted_day=revision.day,
+            label=f"延误重排第 {revision.day} 天（{revision.startAt:%H:%M}）",
+        )
+
+
+@app.get("/api/travel/threads")
+def list_travel_threads(limit: int = Query(default=10, ge=1, le=30)):
+    cp = get_checkpointer()
+    items = []
+    for rec in cp.list_threads(limit=limit):
+        req = rec.state.get("request") or {}
+        items.append({
+            "threadId": rec.thread_id,
+            "checkpointId": rec.checkpoint_id,
+            "city": req.get("city", ""),
+            "startDate": req.get("startDate", ""),
+            "days": req.get("days", 0),
+            "phase": rec.state.get("phase", "draft"),
+            "status": rec.status,
+            "label": rec.metadata.get("label") or rec.node,
+            "updatedAt": rec.created_at,
+        })
+    return {"threads": items}
+
+
+@app.get("/api/travel/threads/{thread_id}")
+def get_travel_thread(thread_id: str):
+    cp = get_checkpointer()
+    latest = cp.get_latest(thread_id)
+    if latest is None:
+        raise HTTPException(404, "未找到对应的行程会话。")
+    return _plan_response_from_snapshot(
+        latest.state,
+        thread_id=latest.thread_id,
+        checkpoint_id=latest.checkpoint_id,
+        graph_status=latest.status,
+        next_node=latest.next_node,
+        checkpoints=_checkpoint_summaries(cp, thread_id),
+    )
+
+
+@app.post("/api/travel/threads/{thread_id}/rollback")
+def rollback_travel_thread(thread_id: str, body: RollbackRequest):
+    cp = get_checkpointer()
+    target = cp.get_by_id(thread_id, body.checkpointId)
+    if target is None:
+        raise HTTPException(404, "未找到指定的历史版本快照。")
+    latest = cp.get_latest(thread_id)
+    restored_state = dict(target.state)
+    restored_trace = list(restored_state.get("trace") or [])
+    restored_trace.append({"role": "主管智能体", "detail": f"回滚至历史检查点 #{target.step}（{target.metadata.get('label') or target.node}）"})
+    restored_state["trace"] = restored_trace[-24:]
+    new_rec = cp.put(
+        thread_id,
+        node="rollback",
+        next_node=target.next_node,
+        status=target.status,
+        state=restored_state,
+        metadata={"label": f"回滚至 #{target.step} · {target.metadata.get('label') or target.node}", "rolledBackTo": target.checkpoint_id},
+        parent_id=latest.checkpoint_id if latest else None,
+    )
+    return _plan_response_from_snapshot(
+        new_rec.state,
+        thread_id=thread_id,
+        checkpoint_id=new_rec.checkpoint_id,
+        graph_status=new_rec.status,
+        next_node=new_rec.next_node,
+        checkpoints=_checkpoint_summaries(cp, thread_id),
+    )
+
+
+@app.get("/api/travel/metrics")
+def travel_metrics():
+    total_sched = sum(TRAVEL_METRICS["scheduleMethods"].values())
+    fallback_count = TRAVEL_METRICS["scheduleMethods"].get("按距离编排", 0)
+    self_heal_count = TRAVEL_METRICS["scheduleMethods"].get("Qwen（自纠偏）", 0)
+    return {
+        **TRAVEL_METRICS,
+        "fallbackRate": round(fallback_count / total_sched, 4) if total_sched else 0.0,
+        "selfCorrectionRate": round(self_heal_count / total_sched, 4) if total_sched else 0.0,
+    }
+
+
+def _sse_line(event: str, payload: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _stream_graph_response(runner_coro_factory):
+    async def event_generator():
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        async def on_event(ev: dict):
+            node = ev.get("node", "")
+            await queue.put(
+                _sse_line("node", {
+                    "type": ev.get("type"),
+                    "node": node,
+                    "label": NODE_LABELS.get(node, node),
+                })
+            )
+
+        async def worker():
+            try:
+                result = await runner_coro_factory(on_event)
+                await queue.put(_sse_line("done", result))
+            except HTTPException as exc:
+                await queue.put(_sse_line("error", {"detail": exc.detail, "status": exc.status_code}))
+            except Exception as exc:
+                logger.exception("travel SSE error")
+                await queue.put(_sse_line("error", {"detail": str(exc) or "行程处理失败", "status": 500}))
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(worker())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield item
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/travel/draft/stream")
+async def draft_stream(request: TravelRequest):
+    cp = get_checkpointer()
+
+    async def run(on_event):
+        async with get_http_client() as client:
+            graph = build_travel_graph(client, cp)
+            run_res = await graph.ainvoke(
+                {"request": request.model_dump(mode="json")},
+                respect_interrupts=True,
+                metadata={"label": "生成行程骨架（等待确认）"},
+                on_event=on_event,
+            )
+            return _plan_response_from_snapshot(
+                run_res.state,
+                thread_id=run_res.thread_id,
+                checkpoint_id=run_res.checkpoint_id,
+                graph_status=run_res.status,
+                next_node=run_res.next_node,
+                checkpoints=_checkpoint_summaries(cp, run_res.thread_id),
+            )
+
+    return _stream_graph_response(run)
+
+
+@app.post("/api/travel/confirm/stream")
+async def confirm_stream(revision: Revision):
+    state, method = restore_state(revision)
+    _optimize_unpinned_draft_days(state)
+    cp = get_checkpointer()
+
+    async def run(on_event):
+        async with get_http_client() as client:
+            graph = build_travel_graph(client, cp)
+            initial = {
+                **_serialize_workflow_state(state, method=method, phase="draft"),
+                "_repair_enabled": True,
+                "_restricted_day": None,
+            }
+            run_res = await graph.ainvoke(
+                initial,
+                thread_id=revision.threadId,
+                start_node="evaluate_plan",
+                resume=False,
+                respect_interrupts=False,
+                metadata={"label": "确认骨架并校验"},
+                on_event=on_event,
+            )
+            return _plan_response_from_snapshot(
+                run_res.state,
+                thread_id=run_res.thread_id,
+                checkpoint_id=run_res.checkpoint_id,
+                graph_status=run_res.status,
+                next_node=run_res.next_node,
+                checkpoints=_checkpoint_summaries(cp, run_res.thread_id),
+            )
+
+    return _stream_graph_response(run)

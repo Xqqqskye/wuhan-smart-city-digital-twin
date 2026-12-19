@@ -2,9 +2,12 @@ import unittest
 from datetime import date, time
 from unittest.mock import AsyncMock, patch
 
-from server.travel import (Day, DaySelection, ModelSchedule, Place, Quote, TravelRequest, WorkflowState,
-                           better_repair, budget_agent, classify_venue, map_agent, opening_policy, opening_windows,
-                           proposed_repair, route_cache, validate_model_schedule, verify)
+from server.state_graph import END, SQLiteCheckpointer
+from server.travel import (Day, DaySelection, ModelSchedule, Place, Quote, Revision, RollbackRequest, TravelRequest,
+                           WorkflowState, _filter_food_candidates, _is_dining_suitable, _optimize_unpinned_draft_days,
+                           _parse_pois, better_repair, budget_agent, classify_venue, infer_hotel_tier, map_agent,
+                           opening_policy, opening_windows, optimize_day_order, proposed_repair, restore_state,
+                           rollback_travel_thread, route_cache, set_checkpointer, validate_model_schedule, verify)
 
 
 MONDAY = date(2026, 12, 7)
@@ -155,6 +158,175 @@ class ItineraryChecks(unittest.TestCase):
         selection, err = validate_model_schedule(bad, req, by_id)
         self.assertIsNone(selection)
         self.assertIn("重复", err)
+
+    def test_sqlite_checkpointer_restores_thread_state_and_supports_time_travel_rollback(self):
+        cp = SQLiteCheckpointer(":memory:")
+        set_checkpointer(cp)
+        try:
+            p1 = place("p1", "湖北省博物馆", venue="indoor")
+            p2 = place("p2", "黄鹤楼", venue="outdoor")
+            req = TravelRequest(city="武汉市", startDate=MONDAY, days=1, travelers=2)
+            snap1 = {
+                "request": req.model_dump(mode="json"),
+                "days": [Day(date=MONDAY, stops=[p1]).model_dump(mode="json")],
+                "candidates": [p1.model_dump(mode="json"), p2.model_dump(mode="json")],
+                "weather": {MONDAY.isoformat(): {"date": MONDAY.isoformat(), "label": "晴", "severe": False}},
+                "guides": [],
+                "trace": [{"role": "主管智能体", "detail": "生成骨架"}],
+                "method": "Qwen",
+                "phase": "draft",
+                "result": None,
+                "repairs": [],
+            }
+            snap2 = {
+                **snap1,
+                "days": [Day(date=MONDAY, stops=[p1, p2]).model_dump(mode="json")],
+                "phase": "confirmed",
+            }
+            rec1 = cp.put("t-demo", node="schedule_draft", next_node="evaluate_plan", status="interrupted",
+                          state=snap1, metadata={"label": "生成骨架"})
+            cp.put("t-demo", node="finalize", next_node=END, status="completed",
+                   state=snap2, metadata={"label": "确认行程"}, parent_id=rec1.checkpoint_id)
+
+            # restore_state can hydrate request + candidates purely from threadId without client resending them
+            restored, method = restore_state(Revision(threadId="t-demo"))
+            self.assertEqual(method, "Qwen")
+            self.assertEqual(len(restored.candidates), 2)
+            self.assertEqual([s.id for s in restored.days[0].stops], ["p1", "p2"])
+
+            # Time-travel rollback restores checkpoint #1 while appending an auditable rollback checkpoint #3
+            rolled = rollback_travel_thread("t-demo", RollbackRequest(checkpointId=rec1.checkpoint_id))
+            self.assertEqual(rolled["phase"], "draft")
+            self.assertEqual([s["id"] for s in rolled["days"][0]["stops"]], ["p1"])
+            self.assertEqual(len(rolled["checkpoints"]), 3)
+        finally:
+            set_checkpointer(None)
+            cp.close()
+
+    def test_infer_hotel_tier_matches_budget_and_preferences(self):
+        low = TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=1, budget=500)
+        mid = TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=1, budget=900)
+        high = TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=1, budget=2000)
+        homestay = TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=1, preferences="江边特色民宿")
+        self.assertEqual(infer_hotel_tier(low)["tier"], "value")
+        self.assertEqual(infer_hotel_tier(mid)["tier"], "comfort")
+        self.assertEqual(infer_hotel_tier(high)["tier"], "luxury")
+        self.assertEqual(infer_hotel_tier(homestay)["tier"], "homestay")
+
+    def test_optimize_day_order_reduces_backtracking_across_attractions_and_meals(self):
+        a1 = place("a1", "北边景点", gcj=(114.30, 30.60))
+        a2 = place("a2", "南边景点", gcj=(114.30, 30.50))
+        f1 = place("f1", "北边餐厅", category="food", gcj=(114.301, 30.598))
+        h1 = place("h1", "南边酒店", category="hotel", gcj=(114.301, 30.501))
+        # Bad order: a1 (north) -> a2 (south) -> f1 (north!) -> h1 (south)
+        optimized = optimize_day_order([a1, a2, f1, h1])
+        self.assertEqual([p.id for p in optimized], ["a1", "f1", "a2", "h1"])
+
+    def test_optimize_day_order_avoids_zigzag_even_when_two_meals_cluster(self):
+        # Reproduces the Wuchang Day 1 screenshot geometry:
+        # 1 (south) -> 2 (mid) -> 3 (east) -> 4 (mid, right next to 2) -> 5 (northwest)
+        s1 = place("s1", "首义碑林", gcj=(114.3040, 30.5310))
+        s2 = place("s2", "餐饮A", category="food", gcj=(114.3080, 30.5390))
+        s3 = place("s3", "长春观", gcj=(114.3180, 30.5415))
+        s4 = place("s4", "餐饮B", category="food", gcj=(114.3075, 30.5391))
+        s5 = place("s5", "蛇山景点", gcj=(114.3070, 30.5440))
+        bad_order = [s1, s2, s3, s4, s5]
+        optimized = optimize_day_order(bad_order)
+        from server.travel import metres_between
+        bad_dist = sum(metres_between(a.gcj, b.gcj) for a, b in zip(bad_order, bad_order[1:]))
+        opt_dist = sum(metres_between(a.gcj, b.gcj) for a, b in zip(optimized, optimized[1:]))
+        self.assertLess(opt_dist, bad_dist * 0.8)
+        # s2 and s4 should be visited consecutively instead of detouring to s3 in between
+        ids = [p.id for p in optimized]
+        self.assertEqual(abs(ids.index("s2") - ids.index("s4")), 1)
+
+    def test_optimize_day_order_handles_seven_stops(self):
+        # Linear chain scrambled badly with 7 stops (previously skipped optimization at > 5)
+        chain = [place(f"p{i}", f"站点{i}", gcj=(114.30, 30.50 + i * 0.01)) for i in range(7)]
+        scrambled = [chain[0], chain[6], chain[2], chain[5], chain[1], chain[4], chain[3]]
+        optimized = optimize_day_order(scrambled)
+        ids = [p.id for p in optimized]
+        self.assertIn(ids, ([f"p{i}" for i in range(7)], [f"p{i}" for i in reversed(range(7))]))
+
+    def test_food_filter_excludes_canteens_and_milk_tea_unless_requested(self):
+        canteen = place("c", "中南财经政法大学首义校区二食堂", category="food", typecode="050100")
+        mixue = place("m", "蜜雪冰城(中南财经政法大学店)", category="food", typecode="050500")
+        dining = place("d", "三五醇酒店(武昌店)", category="food", typecode="050100", estimatedCost=85, rating=4.5)
+        self.assertFalse(_is_dining_suitable(canteen))
+        self.assertFalse(_is_dining_suitable(mixue))
+        self.assertTrue(_is_dining_suitable(dining))
+        filtered = _filter_food_candidates([canteen, mixue, dining], self.request)
+        self.assertEqual([p.id for p in filtered], ["d"])
+        casual_req = self.request.model_copy(update={"preferences": "想喝奶茶和咖啡"})
+        casual_filtered = _filter_food_candidates([canteen, mixue, dining], casual_req)
+        self.assertEqual([p.id for p in casual_filtered], ["m", "d"])
+
+    def test_parse_pois_and_budget_use_amap_estimated_cost(self):
+        raw = {"pois": [{
+            "id": "f1",
+            "name": "户部巷老字号馆",
+            "address": "自由路",
+            "location": "114.30,30.54",
+            "typecode": "050100",
+            "type": "餐饮服务;中餐厅;湖北菜",
+            "business": {"cost": "68.5", "rating": "4.6"},
+        }]}
+        parsed = _parse_pois(raw, "武汉市", "food")
+        self.assertEqual(parsed[0].estimatedCost, 68.5)
+        self.assertEqual(parsed[0].rating, 4.6)
+        day = Day(date=MONDAY, stops=parsed)
+        budget = budget_agent(self.request, [day], [[]], {})
+        self.assertEqual(budget["total"], 137.0)
+
+    def test_parse_pois_marks_free_landmarks_zero_and_keeps_paid_unknown(self):
+        raw = {"pois": [
+            {"id": "a1", "name": "首义碑林", "address": "", "location": "114.30,30.53",
+             "typecode": "110000", "type": "风景名胜;风景名胜", "business": {}},
+            {"id": "a2", "name": "总理孙中山先生纪念碑", "address": "", "location": "114.31,30.54",
+             "typecode": "110204", "type": "风景名胜;纪念地", "business": {}},
+            {"id": "a3", "name": "黄鹤楼", "address": "", "location": "114.30,30.54",
+             "typecode": "110202", "type": "风景名胜;国家级景点", "business": {}},
+            {"id": "a4", "name": "长春观", "address": "", "location": "114.32,30.54",
+             "typecode": "110205", "type": "风景名胜;寺庙道观", "business": {}},
+        ]}
+        parsed = {p.id: p for p in _parse_pois(raw, "武汉市", "attraction")}
+        self.assertEqual(parsed["a1"].estimatedCost, 0.0)
+        self.assertEqual(parsed["a2"].estimatedCost, 0.0)
+        self.assertIsNone(parsed["a3"].estimatedCost)
+        self.assertIsNone(parsed["a4"].estimatedCost)
+
+    def test_budget_scales_hotel_by_room_count_and_uses_hotel_tier(self):
+        hotel = place("h1", "江景酒店", category="hotel")
+        day = Day(date=MONDAY, stops=[hotel])
+        req_two = TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=2, budget=2000)
+        req_three = TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=3, budget=3000)
+        req_lux = TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=2, budget=4000)
+        b_two = budget_agent(req_two, [day], [[]], {})
+        b_three = budget_agent(req_three, [day], [[]], {})
+        b_lux = budget_agent(req_lux, [day], [[]], {})
+        # per_person_day=500 -> comfort tier (280/room); 2 travelers = 1 room
+        self.assertEqual(b_two["rooms"], 1)
+        self.assertEqual(b_two["hotelTierCost"], 280)
+        self.assertEqual(b_two["breakdown"]["hotel"], 280)
+        # 3 travelers = 2 rooms * 280 = 560
+        self.assertEqual(b_three["rooms"], 2)
+        self.assertEqual(b_three["breakdown"]["hotel"], 560)
+        # per_person_day=1000 -> luxury tier (480/room); 2 travelers = 1 room
+        self.assertEqual(b_lux["hotelTierCost"], 480)
+        self.assertEqual(b_lux["breakdown"]["hotel"], 480)
+
+    def test_confirm_reorders_unpinned_draft_but_respects_pinned(self):
+        s1 = place("s1", "首义碑林", gcj=(114.3077, 30.5261))
+        s2 = place("s2", "食堂", category="food", gcj=(114.3080, 30.5390))
+        s3 = place("s3", "长春观", gcj=(114.3208, 30.5402))
+        s4 = place("s4", "蜜雪", category="food", gcj=(114.3075, 30.5391))
+        unpinned = WorkflowState(request=self.request, days=[Day(date=MONDAY, stops=[s1, s2, s3, s4])])
+        _optimize_unpinned_draft_days(unpinned)
+        ids = [p.id for p in unpinned.days[0].stops]
+        self.assertEqual(abs(ids.index("s2") - ids.index("s4")), 1)
+        pinned = WorkflowState(request=self.request, days=[Day(date=MONDAY, stops=[s1, s2, s3, s4], pinned=["s2"])])
+        _optimize_unpinned_draft_days(pinned)
+        self.assertEqual([p.id for p in pinned.days[0].stops], ["s1", "s2", "s3", "s4"])
 
 
 class TransitDepartureTests(unittest.IsolatedAsyncioTestCase):
