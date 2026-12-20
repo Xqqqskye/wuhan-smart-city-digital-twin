@@ -13,15 +13,13 @@ import '@/assets/platform.css';
 import '@/assets/trip.css';
 
 const QwenAssistant = defineAsyncComponent(() => import('@/components/QwenAssistant.vue'));
-const AgentTraceDrawer = defineAsyncComponent(() => import('@/components/AgentTraceDrawer.vue'));
 
 const mapViewerRef = ref(null);
 const tripPlannerRef = ref(null);
 const assistantRef = ref(null);
 const itineraryRef = ref(null);
-const traceDrawerRef = ref(null);
 
-const canvasMode = ref('none'); // 'none' | 'trip' | 'itinerary' | 'tools' | 'traces'
+const canvasMode = ref('none'); // 'none' | 'trip' | 'itinerary' | 'tools'
 const itineraryDay = ref(null);
 const itineraryMapActive = ref(false);
 
@@ -36,7 +34,6 @@ const livePulse = ref(null);
 const mapToolsOpen = computed(() => canvasMode.value === 'tools');
 const itineraryOpen = computed(() => canvasMode.value === 'itinerary');
 const tripOpen = computed(() => canvasMode.value === 'trip');
-const tracesOpen = computed(() => canvasMode.value === 'traces');
 
 async function loadLivePulse(refresh = false) {
   try {
@@ -175,14 +172,7 @@ function toggleCanvas(mode) {
     canvasMode.value = 'none';
     return;
   }
-  if (mode === 'itinerary') return openItinerary();
   if (mode === 'trip') return openTripCanvas();
-  if (mode === 'traces') {
-    itineraryMapActive.value = false;
-    canvasMode.value = 'traces';
-    traceDrawerRef.value?.refreshAll?.();
-    return;
-  }
   if (!cityMode.value) locateWuhan();
   itineraryMapActive.value = false;
   canvasMode.value = 'tools';
@@ -220,16 +210,10 @@ function toggleCanvas(mode) {
 
     <div class="map-workspace-buttons">
       <button type="button" class="map-tools-toggle" :class="{ active: tripOpen }" :aria-expanded="tripOpen" @click="toggleCanvas('trip')">
-        <AppIcon name="route" :size="15" />单次出行
-      </button>
-      <button type="button" class="map-tools-toggle" :class="{ active: itineraryOpen }" :aria-expanded="itineraryOpen" @click="toggleCanvas('itinerary')">
-        <AppIcon name="spark" :size="15" />多日行程
+        <AppIcon name="route" :size="15" />出行规划
       </button>
       <button type="button" class="map-tools-toggle" :class="{ active: mapToolsOpen }" :aria-expanded="mapToolsOpen" @click="toggleCanvas('tools')">
         <AppIcon name="layers" :size="15" />图层与导航
-      </button>
-      <button type="button" class="map-tools-toggle" :class="{ active: tracesOpen }" :aria-expanded="tracesOpen" @click="toggleCanvas('traces')">
-        <AppIcon name="bolt" :size="15" />运行追踪
       </button>
     </div>
 
@@ -244,7 +228,6 @@ function toggleCanvas(mode) {
       @close="canvasMode = 'none'"
     />
     <TravelStudio v-show="itineraryOpen" ref="itineraryRef" @day="itineraryDay = $event" @close="canvasMode = 'none'" />
-    <AgentTraceDrawer v-if="tracesOpen" ref="traceDrawerRef" @close="canvasMode = 'none'" />
 
     <QwenAssistant
       ref="assistantRef"
@@ -254,7 +237,6 @@ function toggleCanvas(mode) {
       :context-provider="getAgentContext"
       :action-executor="handleAgentAction"
       :query-executor="handleAgentQuery"
-      @message-sent="tracesOpen && setTimeout(() => traceDrawerRef?.refreshAll?.(), 1500)"
     />
 
     <div class="system-bar">
