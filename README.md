@@ -1,371 +1,226 @@
-# 武汉城市智能体
+# 武汉城市智能体（Wuhan City Agent · 3D Digital Twin）
 
-武汉城市智能体是面向武汉市出行场景的 WebGIS 应用，提供**多轮对话式路线规划、候选方案费用比较和地图联动**。系统通过阿里云 DashScope 调用 Qwen 解析出行意图，由高德 Web 服务提供地点、路线、预估耗时及费用数据，并使用 Mapbox GL JS 渲染选定路线。
+武汉城市智能体是面向武汉市智慧出行与空间探索场景的 **WebGIS 数字孪生 + 统一多智能体编排平台**。系统采用**统一 Python Supervisor `StateGraph` 运行时**，将 **1 个主管编排智能体 + 4 个均衡领域专家 + 1 个共享质检反思智能体** 收口在同一张持久化状态图中，共享 **5 表时空混合 RAG（1,184 条真实武汉实体）、统一 SQLite 长期记忆、标准 Streamable HTTP MCP 协议、OpenTelemetry 全链路追踪与 TDAD 自动化评测**。
 
-## 对话式路线规划与费用比较
+---
 
-1. **意图解析与上下文复用。** 模型提取起点、终点、出发时间、交通方式和路线偏好。用户可在后续轮次调整交通方式或排序条件，系统可沿用当前行程的起终点。
-2. **候选路线检索与排序。** 支持驾车、公交地铁、步行和骑行。最低费用模式在交通方式未指定时比较步行和公共交通，并向高德公交接口请求最低票价策略。候选方案按已知费用排序，费用相同时按预估耗时排序。费用缺失的方案排在已知费用方案之后。
-3. **结果展示与地图联动。** 对话中以折叠卡片呈现推荐与备选方案，包含预估耗时、距离、费用、换乘和逐段指引。切换候选方案时，地图同步更新所选路线。
-
-### 多轮规划示例
-
-以武汉大学至黄鹤楼为例，首轮按最低费用比较步行和公共交通。后续限定公交与地铁时，系统复用原有起终点并按预估票价重新排序。用户可进一步按耗时、费用和步行距离比较返回的方案。
-
-### 费用口径
-
-| 出行方式 | 页面显示的费用 |
-| --- | --- |
-| 公交 / 地铁 | 高德提供的人均预估票价。接口缺失票价时显示「票价暂无」。 |
-| 驾车 | 高德提供的预估过路费。燃油、电能和停车费用另计。 |
-| 步行 | 免费。 |
-| 骑行 | 以自有自行车为基准。共享单车费用由运营商计价。 |
-
-### 设施检索与路线规划
-
-智能体可将高德兴趣点（POI）检索结果作为路线端点。例如，检索武汉大学周边的充电站后，系统可选择候选站点作为终点，生成自黄鹤楼出发的驾车路线。POI 接口提供设施位置与基础属性。充电枪实时可用状态依赖具备相应数据权限的 MCP 服务。
-
-## 多智能体旅行规划
-
-通过「多日行程」或智能体对话创建 1–5 天的市内行程。对话模式先确认目的地、日期、人数、团队预算、首日市内出发地和旅行节奏。工作台还支持每日时间窗、步行上限、地点排除词及交通预留。
+## 一、整体系统架构
 
 ```mermaid
 flowchart LR
-  U["用户对话 / 行程工作台"] --> S["主管智能体"]
-  S --> D["地点调研"]
-  S --> W["环境研判"]
-  D --> P["行程编排"]
-  W --> P
-  P --> H["用户确认行程骨架"]
-  H --> R["交通计算"]
-  H --> B["酒旅与票务"]
-  R --> V["确定性校验"]
-  B --> V
-  W --> V
-  V -->|"有冲突，最多采纳 3 次有效修订"| P2["已确认行程的局部修订"]
-  P2 --> R
-  V --> O["工作台、地图、费用与校验报告"]
+    UI["Vue 3 + Mapbox 3D 前端<br/>QwenAssistant · SceneViewer3D · TravelStudio"] --> Edge["薄 Node.js 边缘网关 :4173<br/>静态托管 · Origin/IP 限流 · Key 隔离代理"]
+    Edge --> Sup
+
+    subgraph Py["统一 Python Supervisor StateGraph 运行时 :8002"]
+        Sup["supervisor_route<br/>混合主管路由（规则快路径 + 轻量模型分类）"] --> Shared["memory_and_rag_enrich（共享平台节点）<br/>5 表 RAG 检索 · 统一 SQLite 记忆同步 · 实体抽取"]
+        Shared --> S1["commute_specialist<br/>多约束出行决策专家"]
+        Shared --> S2["map_specialist<br/>空间探索与三维可视化专家"]
+        Shared --> S3["city_intel_specialist<br/>武汉知识与城市情报专家"]
+        Shared --> S4["itinerary_specialist<br/>多日行程与行中应变专家"]
+        S1 & S2 & S3 & S4 --> Critic["response_critic_guardrail（共享质检反思节点）<br/>空承诺 Reflexion 重试 · 通用 Grounding 核验 · 闭馆安全兜底"]
+    end
+
+    S4 -. "下钻多日行程子图" .-> Travel["Multi-Day Travel StateGraph<br/>4 档预算 · 6 片区聚类 · 5 维 Rubric 反思 · HITL · 终止门 · 元认知"]
+    Py <--> RAG["5 表 SQLite 时空混合 RAG<br/>1,184 真实实体 · 382 走廊边 · 1,193 向量块"]
+    Edge <--> MCP["Streamable HTTP MCP Server :8003<br/>7 Tools · 8 Resources · 1 Prompt · MCP Memory"]
+    MCP <--> RAG
+    Py --> OBS["OpenTelemetry Tracing & TDAD 评测<br/>/api/agent/traces · Arize Phoenix OTLP"]
 ```
 
-| 角色 | 实现职责 |
-| --- | --- |
-| 主管智能体 | Qwen 提取条件和动作。独立协议层（`server/agentProtocol.mjs`）校验动作及行程版本，FastAPI 按阶段调度 |
-| 地点调研 | Qwen 按偏好提取景点、餐饮与住宿检索词并并发调用高德 POI；支持按重叠二元组检索本地授权攻略库并保留来源链接 |
-| 行程编排 | 候选地点注入行程日期对应的闭馆日与营业时间摘要；Qwen 选择真实候选 ID、生成每日主题，校验不通过时触发 1 轮自纠偏，程序按地理距离优化同日景点顺序 |
-| 交通计算 | 复用连接池调用高德步行、驾车或公交路线（含本地代理不可达熔断退避），记录耗时、线路、步行接驳及可用费用；无道路几何时使用标注的直线示意 |
-| 酒旅与票务 | 查询已配置的库存服务，并分类汇总用户填写、接口报价和参考单价 |
-| 环境研判 | 按日期读取高德天气，并可接入带来源的交通管制及人流公告。严重天气下优先以同类室内点替换户外点 |
-| 确定性校验 | 核对营业时间窗（含单小时格式、跨周与跨夜时段）、停止入场、每日用时、步行上限、绕行、库存及预算。缺失的营业时间或报价列为待核实事项 |
+---
 
-工作流使用 FastAPI 与 Pydantic，按「骨架 → 确认 → 计算与校验」运行。地点调研与天气、道路与库存分别并发执行。工作台的当前版本、自动修订记录、硬冲突与待核实项以结构化状态回传给主管智能体，用户可以指定地点替换，或锁定已完成站点后重排延误当天。自动修订解耦尝试上限与采纳上限（最多尝试 6 次、采纳 3 次有效修改），预算超支结合实时报价排序、步行超限按边际绕行距离排序，且仅采纳改善校验结果的修改。工作台展示执行记录、替换明细、通过校验的天数及道路耗时覆盖率。此处的校验基于当前取得的数据和显式估算口径。
+## 二、多智能体调度与协作总表（1 + 4 + 1 核心团队）
 
-Vue 3 与 TypeScript 工作台支持逐日地图、地点添加、移除、调整顺序及费用修改。行程和费用明细支持 PNG 下载与 PDF 打印保存。预算按人民币计，覆盖市内交通和行程地点。门票、餐饮与住宿缺少有效报价时使用可编辑的参考单价。
+所有对话与地图/出行任务统一进入 [server/supervisor_graph.py](server/supervisor_graph.py) 的单运行时 `StateGraph`，按意图动态路由并裁剪工具 Schema：
 
-### 任务互斥与校验规则
+| 序号 | 智能体角色 | 标识 / 状态图节点 | 路由触发条件（规则快路径 + 模糊意图分类） | 核心职责与专属能力 | 工具集（动态裁剪） | 共享底座集成 | LLM 与确定性边界 |
+| :---: | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **0** | **主管编排智能体** | `Supervisor`<br/>`supervisor_route` | 全量入口（Tier-1 正则 + 上下文强化；未命中时降级 Tier-2 轻量 LLM 分类） | 意图拆解、上下文状态感知（草稿/已确认行程/已有比价方案）、单轮最多联合激活 **2 个** 领域专家、按状态裁剪工具并触发前置共享 RAG/记忆 | — | 驱动全链路 `SQLiteCheckpointer` 持久化与 `supervisor.*` Span 追踪 | 明确意图零 LLM 延迟；模糊口语调用轻量分类 |
+| **1** | **多约束出行决策专家** | `commute_agent`<br/>`commute_specialist` | 路线、导航、公交/地铁/驾车/步行/骑行、最省钱/少走路/最快、经停充电桩、回家/去公司 | 点到点路线规划、多方式耗时/费用对比、多站经停导航，并自动执行 `audit_commute_constraints`：**核验长江大桥/江汉桥单双号限行、目的地闭馆日、需提前预约与跨江风险** | `plan_trip`、`navigate`、`search_place`、`clear_route`、`query_weather`、`query_traffic`、`query_restriction` | 预注入统一记忆（家/公司）+ 目的地 RAG 事实 + 多约束审计 | LLM 负责意图与综合讲解；算路、限行、闭馆、跨江风险全部为确定性算法 |
+| **2** | **空间探索与三维可视化专家** | `map_agent`<br/>`map_specialist` | 底图、卫星、3D、视角、天际线、定位、停车场/充电站图层、片区探索/对比、沿线美食景点、在地图标出来 | 操控 Mapbox 3D 视角与图层，并调用 `rag.explore_spatial_zone` 对武汉 6 片区与 382 条空间走廊做条件筛选（价位/免预约/品类），通过 **`highlight_places`** 在 3D 地图批量高亮编号标点 + 自动缩放 | `highlight_places`、`fly_to`、`enter_city`、`show_globe`、`set_map_style`、`toggle_3d`、`set_view`、`show_facilities`、`toggle_traffic_layer`、`open_tool`、`search_place` | 预注入 `places_fact` 真实坐标与 `place_relations` 走廊图谱 | LLM 负责空间推荐讲解与工具参数组织；片区过滤、走廊查询、坐标校验为确定性查询 |
+| **3** | **武汉知识与城市情报专家** | `city_intel_agent`<br/>`city_intel_specialist` | 门票/票价、预约、闭馆、开放时间、攻略、招牌菜/推荐美食、天气、AQI、限行、路况、热点新闻、政务通报、记住偏好 | **本地 RAG 事实优先**回答武汉景点/餐饮/酒店权威规则，不足时调用 `query_city_web` 联网检索带 `[1][2]` 来源；支持 MCP 实时工具与统一 SQLite 用户画像更新 | `query_weather`、`query_air_quality`、`query_restriction`、`query_traffic`、`toggle_traffic_layer`、`query_city_web`、`update_memory`、`call_external_tool` | 预注入 FTS5 + 向量 RRF 检索结果、官方核验实体事实、统一记忆同步 | LLM 综合多源信息；RAG 检索、来源校验与记忆落盘为确定性执行 |
+| **4** | **多日行程与行中应变专家** | `itinerary_agent`<br/>`itinerary_specialist` | 多日/几日游/1-5 天游、旅游规划、确认骨架、替换景点/餐厅/酒店、延误重排 | 收集约束条件并触发底层多日 `StateGraph` 子图（骨架生成、HITL 人工确认、真实路网算路、预算分档、局部替换与行中延误重排） | `plan_itinerary`、`confirm_itinerary`（仅 draft）、`replace_itinerary_stop`、`delay_itinerary`（仅 confirmed）、`query_weather` | 复用同一份 5 表 RAG、统一用户记忆与负反馈降权表 | LLM 负责条件追问与骨架创意；子图算路、2-opt 排序、预算与冲突修补为确定性引擎 |
+| **5** | **共享质检与反思智能体** | `Critic & Guardrail`<br/>`response_critic_guardrail` + `critic_review` | **全量后置必经节点**（4 个领域专家共享） | ① 检测空头承诺并触发 `tool_choice="required"` 反思重试；② 对全部回复计算 `groundingScore` 事实接地率；③ 若出行终态回复漏报目的地今日闭馆，自动追加核验安全提醒；④ 同步 `update_memory` 至 SQLite | — | 统一输出 `grounding`、`commuteAudit`、`graph` 元数据至前端徽章与 OTel Span | 规则/量表确定性审计 + 必要时触发 1 轮 LLM Reflexion 重写 |
 
-- 同一轮对话复用重复工具调用的结果。每批只提交一次行程写操作，后续修改使用最新版本。多日工作台与点到点导航共用地图，切换时保留原有结果并只显示当前选择的路线图层。
-- 手动添加、替换、调整顺序或修改费用的地点标记为保留。自动修订同时保留已完成地点，并校验修订是否引入新的硬冲突或缺失必要的路线与营业时间数据。
-- 团队公共交通费用按人均票价与出行人数计算，驾车过路费按规划车辆计一次。时间校验分别计算营业结束与停止入场。延误重排时，高德公交首个剩余路段使用更新后的出发时间，其余路段仍以日期维度的预估为准。
+### 跨智能体调度与协同机制
 
-### 启动行程后端
+1. **共享前置节点（`memory_and_rag_enrich`）**：在任意领域专家推理前，统一完成前端画像 → SQLite `user_memory_items` 同步、语义记忆召回、武汉实体抽取（`extract_mentioned_places`）、5 表混合 RAG 检索及按需触发通勤多约束审计 / 空间走廊探索。
+2. **双专家协同节点（`coordinated_specialist`）**：当用户请求跨领域（例如“武昌片区有哪些免预约景点？在地图标出来”同时命中 `map_agent + city_intel_agent`，或“下雨天从江汉路开车去省博怎么走”命中 `commute_agent + city_intel_agent`）时，主管路由合并两者裁剪后的工具白名单与前置审计结果，在单次图执行中完成协同。
+3. **非 LLM 自动化巡检模块**：前端 [src/utils/cityEventMonitor.js](src/utils/cityEventMonitor.js) 每 3 分钟轮询路况与 AQI，基于冷却时间与严重度阈值触发主动预警，**不消耗大模型 Token**。
 
-在项目根目录启动 FastAPI。环境变量沿用 `.env.local` 中的高德和 DashScope 配置。
+---
 
-```powershell
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r server/requirements.txt
-.venv\Scripts\python.exe -m uvicorn server.travel:app --host 127.0.0.1 --port 8002
+## 三、`itinerary_agent` 下钻多日行程 `StateGraph` 子图
+
+多日行程规划（[server/travel.py](server/travel.py) + [server/state_graph.py](server/state_graph.py) + [server/critic.py](server/critic.py)）是一个支持 **SQLite WAL 检查点、HITL 人工中断（`interrupt_before=["evaluate_plan"]`）、时间旅行回滚与 SSE 流式进度** 的独立子图：
+
+```mermaid
+flowchart LR
+    R["research_and_context<br/>并行: 目的地调研 + 高德 POI + 天气/限行"] --> S["schedule_draft<br/>4 档预算 + 6 片区聚类 + 2-opt 顺路"]
+    S --> C["critic_review<br/>5 维 Rubric + Grounding + 1 轮 Reflexion 重写"]
+    C --> H{{"HITL 人工确认中断<br/>前端调整/增删点位"}}
+    H --> E["evaluate_plan<br/>高德真实路网 + 官方预约核验 + 房型预算"]
+    E --> G{"Termination Gate<br/>显式终止门"}
+    G -- "有冲突且有增益" --> P["repair_step<br/>自动删减/重排超载点"] --> E
+    G -- "通过 / 无增益 / 达上限" --> F["finalize<br/>终态评分 + 元认知策略建议"]
 ```
 
-另开终端运行 `pnpm dev -- --host 127.0.0.1 --port 4173 --strictPort`，访问 `http://127.0.0.1:4173/platform`。FastAPI 的本地接口文档位于 `http://127.0.0.1:8002/docs`。使用其他端口时，可通过 `TRAVEL_API_URL` 和 `TRAVEL_AMAP_PROXY` 配置代理地址。
+| 子图内部节点 | 类型 | 核心实现 |
+| :--- | :--- | :--- |
+| `destination_agent` | LLM + 工具并发 | 按偏好提取检索词，并发拉取高德 POI，并叠加本地 5 表 RAG 实价、闭馆日与预约规则 |
+| `context_agent` | 确定性外部感知 | 按行程日期读取高德天气预报与交通管制公告 |
+| `schedule_agent` | LLM + 启发式算法 | 根据总预算划分 **4 档预算（`value / comfort / upscale / luxury`）**，按武汉 **6 大片区** 聚类防跨江/远郊混排，按预算区间筛选 RAG 餐厅与酒店（过滤食堂/奶茶），并以走廊锚点 + multi-start NN / 2-opt 消除折返 |
+| `critic_review` | Rubric + Reflexion | 5 维 0–10 量表（片区连贯、预算贴合、节奏、天气与开放时间、餐饮酒店质量）+ 事实接地率审计；`overall < 7.8` 或单维 `< 6.0` 时触发 1 轮反思重写，仅在分数严格提升时采纳 |
+| `map_agent` / `booking_agent` / `budget_agent` | 确定性校验 | 真实路网耗时、按 RAG `reservationPolicy` 区分免预约/需提前预约、按房间数而非人数核算酒店预算 |
+| `repair_step` + Termination Gate | 可控修补闭环 | 最多采纳 3 次有效修订；显式输出终止原因（`passed_early`、`resolved_after_repair`、`stalled_no_gain`、`max_repairs_reached`、`needs_user_decision`） |
+| Metacognitive Monitor | 元认知策略监控 | 识别策略级失配（例如步行模式导致大量餐厅被删），自动给出**一键切换公交/地铁**操作建议 |
 
-### 可选数据连接
+---
 
-| 配置 | 接入方式 |
-| --- | --- |
-| `TRAVEL_GUIDE_FILE` | 指向已授权的 JSON 文件。每条记录包含 `city`、`title`、`text` 和 HTTPS `url`。工作流按城市与偏好检索，并附来源链接 |
-| `TRAVEL_INVENTORY_URL` | 运营商或 OTA 适配器接收 POST JSON，其中 `items` 含高德地点 `id`、类别和日期。返回 `quotes` 数组，每条包含 `id`、`date`、`source` 及可用的人民币人均 `amount`、`available`、`reservationRequired`；适配器负责折算房价与票价口径 |
-| `TRAVEL_ALERTS_URL` | GET 查询参数为 `city`、`startDate`、`days`。返回 `alerts` 数组，每条包含 `date`、`title` 和 HTTPS `url` |
+## 四、5 表时空混合 RAG 与真实数据底座
 
-库存与公告服务可分别配置 `TRAVEL_INVENTORY_TOKEN` 及 `TRAVEL_ALERTS_TOKEN` 作为服务端凭据。高德天气提供当日及其后数日的预报，超出时效的行程标记为待核实。[高德天气接口](https://lbs.amap.com/api/webservice/guide/api-advanced/weatherinfo)
+位于 [server/rag.py](server/rag.py)，基于单文件 SQLite（WAL 模式，跨平台免原生向量插件编译）：
 
-使用 `python -m unittest server.test_travel` 验证时间窗（含跨周/跨夜）、停止入场、室内外识别、团队费用、恶劣天气替换、实时报价与绕行修订、手动保留、排程校验和延误重排。使用 `pnpm test` 验证协议容错解析与最终汇总模式、工具去重、写操作互斥以及地图和路线功能。
+- **真实数据来源**：开源基准 `LAMDA-NeSy/ChinaTravel-Sandbox`（CC-BY-4.0，导入 1,159 条真实武汉景点/餐厅/酒店，已完成 BD-09 → GCJ-02 坐标纠偏，见 [server/scripts/import_chinatravel.py](server/scripts/import_chinatravel.py)）+ 2026 官方核验规则覆盖层（[server/data/wuhan_knowledge.json](server/data/wuhan_knowledge.json)）。
+- **5 张核心表**：
+  1. `places_fact`（1,184 条）：门票/人均、片区、闭馆日、预约策略、开放时间、招牌菜、来源等级与核验日期。
+  2. `place_relations`（382 条）：步行走廊、地铁联游、同日避坑关系边。
+  3. `knowledge_chunks` + `chunks_fts`（1,193 条）：全量接入 DashScope `text-embedding-v3`（512 维向量），**中文二元组 FTS5 BM25 + 向量余弦相似度 RRF 融合 + 来源权威/时效/片区重排**。
+  4. `user_memory_items`：跨对话与跨多日行程的统一语义长期记忆。
+  5. `retrieval_feedback`：用户删除/替换点位后的负反馈降权闭环。
 
-## 技术架构与智能体闭环
+---
 
-```text
-自然语言请求与当前行程上下文
-  ↓
-Qwen 输出结构化 plan_trip 动作（起终点、日期时间、出行方式、偏好）
-  ↓
-Vite 服务端校验动作，前端执行器经同源代理访问高德地点与路线接口
-  ↓
-前端按已知费用、预估耗时或步行距离排序，生成推荐与备选方案
-  ↓
-Vue 对话卡片 + Mapbox 路线绘制（GCJ-02 → WGS84）
-  ↺ 将路线与费用数据回传至 Qwen，用于生成解释和处理后续请求
+## 五、标准 Streamable HTTP MCP Server（`:8003/mcp`）
+
+位于 [server/mcp_server.py](server/mcp_server.py)，遵循 MCP `2025-06-18` Streamable HTTP 规范（`Mcp-Session-Id`）：
+
+- **7 个 Tools**：`wuhan_rag_search`、`wuhan_nearby_places`、`agent_memory_get`、`agent_memory_save`、`government_service_search`、`realtime_traffic`、`wuhan_traffic_restriction`。
+- **8 个 Resources**：`wuhan://rag/status`、`wuhan://zones/{zone}/places`（6 片区）、`wuhan://users/{user_id}/memory`。
+- **1 个 Prompt**：`wuhan_itinerary_brief`。
+
+---
+
+## 六、可观测性（OpenTelemetry）与全平台 TDAD 评测
+
+- **统一 Span 追踪**（[server/telemetry.py](server/telemetry.py)）：覆盖 `supervisor.*` 与 `travel.*` 全部图节点，本地环形缓存直接暴露在 `GET /api/agent/traces` 和 `GET /api/travel/traces`；设置 `OTEL_EXPORTER_OTLP_ENDPOINT` 即可无缝对接 **Arize Phoenix** 等 OTLP 平台。
+- **自动化测试与 TDAD 评测**：
+  - 全平台 4-Agent TDAD 离线评测：[server/eval_agent_platform.py](server/eval_agent_platform.py)（**12/12 通过，100%**）
+  - Python 后端单元测试：`server/test_supervisor_graph.py`、`test_critic_and_mcp.py`、`test_rag.py`、`test_travel.py`、`test_state_graph.py`（**44/44 通过**）
+  - Node 网关与地图单元测试：`tests/*.test.mjs`（**27/27 通过**）
+
+```bash
+# 运行全平台 4-Agent TDAD 评测（12 项基准）
+python -m server.eval_agent_platform
+
+# 运行全部 Python 单元测试（44 项）
+python -m unittest server.test_supervisor_graph server.test_critic_and_mcp server.test_rag server.test_travel server.test_state_graph -v
+
+# 运行 Node 网关与前端工具单元测试（27 项）
+pnpm test
 ```
 
-### 实现要点
+---
 
-- **动作校验、并行执行与最终汇总。** 独立协议层（`server/agentProtocol.mjs`）提供括号配平 JSON 容错提取与白名单参数校验，并在续写轮次保留原始用户意图。前端对连续只读查询（天气、空气、限行、地点搜索等）自动并发执行、写操作严格串行，支持实时阶段提示与主动停止；单次请求最多执行三轮工具调用并跨轮累积工具结果，达到上限时执行最终总结合成（`finalSynthesis`），避免丢失末轮结果。
-- **上下文管理与 MCP 稳定性。** 提供当前城市、地图中心、缩放、路线、设施图层状态、多日行程状态（含修订与待核实项）和用户画像等结构化字段，自动过滤异常错误气泡。MCP 连接器网关具备 15 秒超时控制、并发初始化去重与 Session 失效自动重连机制。
-- **多源数据整合。** 可结合天气、空气质量、路况和限行信息生成出行建议，数据来源包括实时接口、第三方预报和本地演示数据。
-- **密钥隔离。** 高德 Web 服务 Key、DashScope Key 和 MCP Token 由 Vite 服务端代理读取。Mapbox 使用浏览器端公开 Token。
-- **地图性能。** Mapbox 实例使用 Vue 浅响应式引用。默认流畅模式关闭三维模型与阴影，精细模式在缩放级别 ≥ 14 且俯仰角 ≥ 20° 的城市视图中启用三维对象。POI 按视野范围和缩放级别加载与聚合，地图移动时取消过期请求，并合并同帧的图层更新。
-- **响应式界面。** 进入武汉视图时默认展开「路线与绘图」。桌面端并排显示地图与对话，窄屏采用上下布局。地图工具的展开和收起维持当前底图与视角。
+## 七、核心接口一览
 
-## 主要功能
+| 端点 | 方法 | 说明 |
+| :--- | :---: | :--- |
+| `/api/agent/status`（兼容 `/api/qwen/status`） | `GET` | 查询统一 Python Supervisor 运行时状态、4 专家清单与 RAG 指标 |
+| `/api/agent/chat` / `/api/agent/chat/stream`（兼容 `/api/qwen*`） | `POST` | 统一多智能体对话（同步 JSON / SSE 流式 `route`·`graph_node`·`delta`·`done`） |
+| `/api/agent/spatial/explore` | `POST` | Map Agent 空间片区/走廊/价位/免预约探索接口 |
+| `/api/agent/commute/audit` | `POST` | Commute Agent 多约束核验（过江限行 + 目的地闭馆/预约） |
+| `/api/agent/memory` / `/api/agent/memory/sync` | `GET` / `POST` | 统一 SQLite 长期记忆查询与前端画像同步 |
+| `/api/agent/traces` / `/api/travel/traces` | `GET` | 统一 OpenTelemetry 本地 Span 追踪视图 |
+| `/api/agent/threads` / `/api/agent/threads/{id}/history` | `GET` | 对话 Supervisor 状态图 Checkpoint 历史 |
+| `/api/travel/draft/stream` / `/api/travel/confirm/stream` | `POST` | 多日行程骨架生成（含 Critic/Reflexion）与 HITL 确认后算路校验 SSE |
+| `/api/travel/rag/{status,search,nearby,ingest,memory,feedback}` | `GET` / `POST` | 5 表混合 RAG 检索、周边按价选点、入库与反馈接口 |
+| `/mcp`（`:8003`） | `POST` | Streamable HTTP MCP 服务端 |
 
-### 地球与三维城市
+---
 
-- 全球地球视角与武汉城市视角切换。
-- 初始页面采用武汉全域视角。从地球视角进入武汉及使用「武汉总览」预设时，视野均覆盖全市 13 个行政区。
-- 支持标准城市、卫星、街道、户外、暗夜、浅色、导航日间与导航夜间等底图。
-- 可开启或关闭三维建筑、动态光照和城市天际线视角。
-- 提供武汉总览、垂直俯视和城市天际线三种视角预设。
-
-### 路径规划与公共交通
-
-- 支持驾车、公共交通、步行和骑行规划。
-- 起点和终点支持地点联想、地图选点、交换位置与拖动调整。
-- 公共交通同时覆盖公交与地铁换乘方案。
-- 展示路线距离、预计耗时、换乘详情、步行距离和费用等信息。
-- 高德 GCJ-02 路线坐标会转换为 WGS84 后绘制到 Mapbox 地图。
-
-### 停车场与充电站
-
-- 停车场与充电站图层默认关闭，支持用户或智能体启用。收起地图工具时保留已启用的图层。
-- 启用后，系统根据地图视野和缩放级别分页查询高德 POI。低缩放级别使用聚合显示，街区视角可查看单个设施。
-- 设施详情包含名称、地址、电话及分类等可用字段。
-- 请求使用队列与节流机制，以适应高德接口的每秒请求数（QPS）限制。
-
-> POI 接口提供设施位置与基础属性。实时车位、停车价格、充电枪状态和充电功率需由相应的运营商、平台或政府数据接口提供。
-
-### 智能地图绘图
-
-- 绘制点、路径、区域、矩形和圆形。
-- 圆形支持输入并修改半径。
-- 支持选择、编辑、删除、撤销和重做。
-- 显示点位经纬度、路径长度、区域面积和圆形半径。
-
-### 城市环境与交通政策
-
-- 天气实况与未来天气预报。
-- AQI、PM2.5、PM10、二氧化氮、臭氧等空气质量指标。
-- 车辆单双号通行日历。
-- 交通状态和武汉行政区可视化组件。
-- 数据面板区分实时数据、第三方数据和演示数据。
-
-### Qwen 城市智能体
-
-- 使用阿里云 DashScope OpenAI 兼容接口调用通义千问。
-- 用户画像支持保存住址、工作或学习地点、常用地点、默认交通方式及环境和限行偏好。
-- 支持解析「家」「公司」等地点别名，并依据对话历史及最近成功操作理解后续请求。
-- 对话、用户画像和近期操作默认保存在浏览器 `localStorage`。配置 MCP 记忆服务后，用户可启用跨设备同步。
-- 支持将复杂目标分解为多个执行步骤，并根据工具结果动态调整后续动作。
-- 支持将地点检索结果用作驾车经停点，例如在前往机场的路线中加入加油站。
-- 可联合调用天气、空气质量、路况和限行工具，结合用户偏好生成出行建议。
-- 支持按需检索武汉新闻、政务公告、交通事件及已被索引的社交媒体公开页面。结果附可访问的来源链接，覆盖范围取决于公开网页的索引与访问状态。
-- 将当前城市、地图中心、缩放级别、视角、路线、设施状态和用户记忆作为受控上下文提供给模型。
-- 支持用自然语言定位地点、切换底图与三维建筑、切换视角和打开地图工具。
-- 支持规划驾车、公交地铁、步行和骑行路线，以及控制停车场和充电站图层。
-- 前端执行器根据动作白名单逐项执行并展示结果。
-- 支持城市服务、地图操作与城市治理相关问答，并在回复中标明实时数据的可用性。
-- DashScope API Key 由 Vite 服务端代理读取。
-- 支持配置模型、API 地址以及联网搜索开关。
-
-### MCP 与外部城市服务
-
-- 服务端通过 MCP Streamable HTTP 网关访问已配置的外部服务，并在服务端处理认证。
-- 网关按白名单提供实时路况、公交到站、停车位、充电枪、政务搜索和云端记忆工具。
-- 外部工具仅在连接器完成配置后可用。
-- 运营商或政府数据源可通过 MCP 服务端实现对应工具接口。
-
-## 技术栈
-
-| 分类 | 技术 |
-| --- | --- |
-| 前端框架 | Vue 3、Vue Router、Vite |
-| 地图渲染 | Mapbox GL JS |
-| 空间计算 | Turf.js |
-| 地图绘图 | Mapbox GL Draw、AntV L7 Draw |
-| UI | Element Plus、自定义响应式组件 |
-| 地点与路线 | 高德 Web Service |
-| 天气与空气质量 | 高德天气、Open-Meteo |
-| AI 助手 | 阿里云 DashScope / Qwen |
-| 演示数据服务 | JSON Server、Mock.js |
-
-## 目录结构
+## 八、目录结构
 
 ```text
 .
-├─ mock/                       # 武汉行政区及演示交通数据
-├─ public/                     # 公共静态资源
-├─ server/                     # FastAPI 多智能体行程后端、Agent 协议层与后端单测
-│  ├─ agentProtocol.mjs       # 对话智能体 Prompt、JSON 容错解析与动作校验
-│  ├─ travel.py               # 多智能体行程编排、算路、预算与确定性校验服务
-│  └─ test_travel.py          # 行程后端单元测试
+├─ server/
+│  ├─ supervisor_graph.py       # 统一 Python Supervisor StateGraph（1+4+1 核心智能体）
+│  ├─ travel.py                 # FastAPI 主服务 + 多日行程 StateGraph 子图
+│  ├─ state_graph.py            # 自研 StateGraph + SQLite WAL Checkpointer（HITL / 回滚）
+│  ├─ critic.py                 # 共享 Critic：5 维 Rubric、Grounding、通勤约束核验、元认知
+│  ├─ rag.py                    # 5 表 SQLite 时空混合 RAG（FTS5 BM25 + 向量 RRF + 记忆/反馈）
+│  ├─ mcp_server.py             # 标准 Streamable HTTP MCP Server（Tools/Resources/Prompts）
+│  ├─ telemetry.py              # OpenTelemetry + 本地环形 Span 追踪器
+│  ├─ gateway.mjs               # 薄 Node.js 边缘网关（静态托管 + 限流 + 反向代理）
+│  ├─ cityGateway.mjs           # 边缘安全中间件、高德 Key 隔离代理、MCP 客户端与联网搜索
+│  ├─ securityAndMetrics.mjs    # Origin/Token 校验、IP 限流、每日配额与运行指标
+│  ├─ eval_agent_platform.py    # 全平台 4-Agent TDAD 离线评测（12 项）
+│  ├─ eval_travel.py            # 多日行程专项 TDAD 评测（7 项）
+│  ├─ scripts/import_chinatravel.py  # ChinaTravel-Sandbox 真实数据导入与纠偏脚本
+│  ├─ data/                     # wuhan_knowledge.json（2026 官方核验）+ chinatravel_wuhan.json
+│  └─ test_*.py                 # 44 项后端单元测试
 ├─ src/
-│  ├─ api/                    # 前端请求与武汉行政区接口
-│  ├─ components/             # 地图、导航、环境、绘图、多日行程工作台和 AI 组件
-│  ├─ pages/                  # 平台页面
-│  ├─ router/                 # Vue Router 配置
-│  └─ utils/                  # 高德、城市数据、动作互斥、长时记忆与 MCP 连接器
-├─ tests/                      # 协议解析、动作互斥与地图服务回归测试
-├─ .env.example               # 环境变量模板，不包含真实密钥
-├─ vite.config.js             # Vite、代码分包与 Qwen / MCP / 高德服务端代理
-└─ package.json
+│  ├─ components/               # QwenAssistant（接地/约束徽章）、SceneViewer3D（批量标点）、TravelStudio 等
+│  ├─ pages/                    # PlatformPage 主工作台
+│  └─ utils/                    # 高德代理、城市巡检器、统一记忆、动作互斥与地图工具
+├─ tests/                       # 27 项 Node 网关与地图单元测试
+├─ docker-compose.yml           # 一键编排 Travel+Supervisor、MCP、Gateway 与可选 Phoenix 面板
+├─ Dockerfile.travel            # Python 统一智能体运行时镜像
+├─ Dockerfile.gateway           # Node.js 边缘网关 + 前端构建镜像
+└─ .env.example                 # 环境变量模板（不含真实密钥）
 ```
 
-## 环境要求
+---
 
-- Node.js 18 或更高版本，建议使用 LTS。
-- pnpm 8 或更高版本。
-- Mapbox Access Token。
-- 高德 Web 服务 Key。
-- 使用对话式路线规划需要阿里云 DashScope API Key。
+## 九、本地运行与容器化部署
 
-## 本地运行
-
-### 1. 克隆项目
-
-```bash
-git clone https://github.com/Xqqqskye/wuhan-smart-city-digital-twin.git
-cd wuhan-smart-city-digital-twin
-```
-
-### 2. 安装依赖
-
-```bash
-pnpm install
-```
-
-### 3. 配置环境变量
-
-将 `.env.example` 复制为 `.env.local`。
+### 1. 配置环境变量
 
 ```bash
 cp .env.example .env.local
 ```
 
-Windows PowerShell 使用以下命令。
+核心必填项：
+- `VITE_MAPBOX_TOKEN`：Mapbox 公开渲染 Token（唯一允许 `VITE_` 前缀的浏览器端 Token）
+- `AMAP_WEB_SERVICE_KEY`：高德 Web 服务 Key（仅服务端读取，严禁使用 `VITE_` 前缀）
+- `DASHSCOPE_API_KEY`：阿里云 DashScope Key（驱动 Qwen 与 `text-embedding-v3`）
+- `CITY_MCP_SERVER_URL=http://127.0.0.1:8003/mcp`：本地 MCP Server 地址
 
-```powershell
-Copy-Item .env.example .env.local
-```
-
-在 `.env.local` 中配置所需凭据与服务参数。
-
-```dotenv
-VITE_MAPBOX_TOKEN=your_mapbox_public_token
-AMAP_WEB_SERVICE_KEY=your_amap_web_service_key
-
-# 以下变量只由本地 Vite 服务端代理读取
-DASHSCOPE_API_KEY=your_dashscope_api_key
-QWEN_API_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
-QWEN_MODEL=qwen-plus
-QWEN_ENABLE_SEARCH=false
-QWEN_CITY_SEARCH_ENABLED=true
-QWEN_SEARCH_MODEL=qwen-plus
-QWEN_SEARCH_STRATEGY=turbo
-QWEN_CITY_SEARCH_SITES=wuhan.gov.cn,cjn.cn,weibo.com,hubei.gov.cn
-DASHSCOPE_NATIVE_API_BASE=https://dashscope.aliyuncs.com/api/v1
-
-# 可选：MCP Streamable HTTP 服务，用于实时到站/车位/充电枪/政务与跨设备记忆
-CITY_MCP_SERVER_URL=https://your-mcp-server.example.com/mcp
-CITY_MCP_AUTH_TOKEN=your_server_side_token
-CITY_MCP_ALLOWED_TOOLS=realtime_traffic,transit_arrival,parking_availability,charging_availability,government_service_search,agent_memory_get,agent_memory_save
-```
-
-高德请求统一通过 `/api/amap/*` 同源代理，Key 由服务端注入。旧配置 `VITE_AMAP_KEY` 仍兼容读取，推荐迁移到 `AMAP_WEB_SERVICE_KEY`。生产部署需要运行相应的后端代理，单独发布 `dist/` 到静态托管不提供 API 服务。
-
-### 4. 启动开发服务
+### 2. 本地三服务启动
 
 ```bash
-pnpm dev
+# 1) 启动统一 Python Supervisor + 多日行程 + RAG 运行时 (:8002)
+python -m uvicorn server.travel:app --host 127.0.0.1 --port 8002
+
+# 2) 启动 Streamable HTTP MCP Server (:8003)
+python -m uvicorn server.mcp_server:app --host 127.0.0.1 --port 8003
+
+# 3) 构建前端并启动薄 Node 边缘网关 (:4173)
+pnpm install && pnpm build
+node server/gateway.mjs
 ```
 
-访问终端输出的本地地址，并使用 `/platform` 路径。
+打开浏览器访问：`http://127.0.0.1:4173/platform`
 
-```text
-http://127.0.0.1:5173/platform
-```
-
-### 5. 启动演示数据服务（可选）
+### 3. Docker Compose 一键部署（可选 Arize Phoenix 追踪面板）
 
 ```bash
-pnpm mock
+# 启动核心三服务
+docker compose up --build
+
+# 如需同时启动 Arize Phoenix 可观测性 UI (:6006)
+docker compose --profile observability up --build
 ```
 
-同时运行演示接口和交通数据更新脚本时，使用以下命令。
+---
 
-```bash
-pnpm mock:all
-```
+## 十、数据来源与安全声明
 
-## 构建与预览
-
-```bash
-pnpm build
-pnpm preview
-```
-
-生产文件生成在 `dist/` 目录中。`dist/` 已加入 `.gitignore`，不会提交到源码仓库。
-
-## 部署说明
-
-静态托管服务可发布前端构建产物。完整应用依赖高德、Qwen 及可选 MCP 的服务端代理。
-
-- Qwen 助手依赖 `vite.config.js` 中的服务端代理，纯静态 GitHub Pages 无法运行该代理。
-- 完整部署建议将 Qwen 代理迁移到 Serverless Function、Node.js 服务或云函数。
-- `VITE_` 前缀变量会进入浏览器构建产物，只能放置允许公开到前端的 Token。
-- DashScope API Key 不得添加 `VITE_` 前缀，也不得写入源码或提交到 Git。
-- 建议为 Mapbox 和高德 Key 配置域名白名单、配额限制与监控告警。
-
-## 数据来源与限制
-
-| 数据 | 来源 | 说明 |
-| --- | --- | --- |
-| 底图与三维建筑 | Mapbox | 需要 Mapbox Token |
-| POI、地点搜索、路线规划、天气 | 高德开放平台 | 受 Key 配额、QPS 与服务协议限制 |
-| 空气质量 | Open-Meteo | 提供模型估算和预报数据 |
-| 行政区和交通示例 | 项目 `mock/` 数据 | 用于演示，不代表实时城市运行状态 |
-| Qwen 回复 | 阿里云 DashScope | AI 输出仅供辅助决策，应核验关键事实 |
-| 城市联网情报 | Qwen 联网搜索 | 返回公开网页来源，覆盖范围与时效取决于搜索索引 |
-| 用户画像与对话 | 浏览器 localStorage / 可选 MCP | 默认本地保存，跨设备同步需要用户主动启用 |
-| 外部城市工具 | 可选 MCP 服务 | 实时性、授权与可用范围取决于接入的数据提供方 |
-
-## 安全说明
-
-- `.env`、`.env.*` 和 `*.local` 默认不提交，只有 `.env.example` 可以进入仓库。
-- 家、公司、常去地点和最近对话默认仅保存在当前浏览器；发起 AI 对话时，必要的画像与对话上下文会发送给配置的 Qwen 服务。
-- 跨设备同步默认关闭，只有用户在画像面板中主动开启后，才会通过服务端 MCP 连接器传输记忆数据。
-- 不要在 Issue、提交记录或前端代码中粘贴真实 API Key。
-- 如果密钥曾经公开，请立即在对应控制台轮换并撤销旧密钥。
-- 生产环境应将需要保密的第三方调用放到后端，并增加请求校验、限流和日志脱敏。
-
-## 常用命令
-
-| 命令 | 用途 |
-| --- | --- |
-| `pnpm dev` | 启动 Vite 开发服务器 |
-| `pnpm build` | 生成生产构建 |
-| `pnpm test` | 运行费用排序、坐标转换、全市视角、请求取消、缓存和分页回归测试 |
-| `pnpm preview` | 本地预览生产构建 |
-| `pnpm mock` | 启动 JSON Server 演示接口 |
-| `pnpm update-traffic` | 更新演示交通数据 |
-| `pnpm mock:all` | 同时运行模拟接口和交通更新脚本 |
-
-## 后续规划
-
-- 接入停车场实时余位与充电枪状态。
-- 增加沿路线停车/充电推荐和距离排序。
-- 接入公共交通实时到站信息。
-- 完善城市事件中心、告警处置和应急预案。
-- 增加沿路线设施智能排序、任务撤销与长任务断点恢复。
-- 增加单元测试、端到端测试和自动化部署流程。
-
-## 许可证
-
-仓库目前未声明开源许可证。在添加许可证之前，源码的复制、修改与分发仍受默认版权规则约束。
+| 数据类别 | 来源 | 说明 |
+| :--- | :--- | :--- |
+| 武汉真实景点 / 餐厅 / 酒店基础库 | `LAMDA-NeSy/ChinaTravel-Sandbox`（CC-BY-4.0） | 1,159 条真实实体，已执行 BD-09 → GCJ-02 纠偏 |
+| 核心地标门票 / 闭馆 / 预约覆盖层 | 武汉官方景区与博物馆公开公告（2026 核验） | 用于覆盖静态基准中的时效变动项 |
+| 实时 POI / 路网耗时 / 票价 / 天气 | 高德开放平台 Web Service | 经服务端 `/api/amap/*` 代理隔离 Key |
+| 空气质量 | Open-Meteo | 免密钥实时与预报监测 |
+| 公开网络情报 | DashScope Qwen 联网搜索 | 强制附带可核验来源角标 `[1][2]` |
+| 安全边界 | 服务端密钥隔离 + 限流配额 | `.env.local` 与 `*.db` 已加入 `.gitignore`，禁止提交真实密钥 |
