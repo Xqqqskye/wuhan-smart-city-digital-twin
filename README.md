@@ -120,22 +120,53 @@ flowchart LR
 
 ## 六、可观测性（OpenTelemetry）与全平台 TDAD 评测
 
-- **统一 Span 追踪**（[server/telemetry.py](server/telemetry.py)）：覆盖 `supervisor.*` 与 `travel.*` 全部图节点，本地环形缓存直接暴露在 `GET /api/agent/traces` 和 `GET /api/travel/traces`；设置 `OTEL_EXPORTER_OTLP_ENDPOINT` 即可无缝对接 **Arize Phoenix** 等 OTLP 平台。
-- **自动化测试与 TDAD 评测**：
+- **统一 Span 追踪与成本报表**（[server/telemetry.py](server/telemetry.py)）：覆盖 `supervisor.*`、`spatial.*`、`city_data.*` 与 `travel.*` 全部图节点，持久化至 SQLite WAL（`agent_traces.db`），暴露 `GET /api/agent/traces` 与 P50/P95/Token/CNY 成本报表 `GET /api/agent/traces/report`；设置 `OTEL_EXPORTER_OTLP_ENDPOINT` 可无缝对接 **Arize Phoenix**。
+- **自动化测试、多轮评测与消融基准**：
   - 全平台 4-Agent TDAD 离线评测：[server/eval_agent_platform.py](server/eval_agent_platform.py)（**14/14 通过，100%**）
-  - Python 后端单元测试：`server/test_spatial.py`、`test_supervisor_graph.py`、`test_critic_and_mcp.py`、`test_rag.py`、`test_travel.py`、`test_state_graph.py`（**49/49 通过**）
+  - 多轮指代与抗记忆污染评测：[server/eval/multi_turn_eval.py](server/eval/multi_turn_eval.py)（**6/6 通过，100%**）
+  - 量化消融对照与 Badcase 归因：[server/eval/ablation_eval.py](server/eval/ablation_eval.py)（输出 [metrics_report.json](server/eval/metrics_report.json) 与 [badcases.json](server/eval/badcases.json)）
+  - Python 后端单元测试：`server/test_memory_multiturn_eval.py`、`test_spatial.py`、`test_supervisor_graph.py`、`test_critic_and_mcp.py`、`test_rag.py`、`test_travel.py`、`test_state_graph.py`（**53/53 通过**）
   - Node 网关与地图单元测试：`tests/*.test.mjs`（**27/27 通过**）
 
 ```bash
-# 运行全平台 4-Agent TDAD 评测（12 项基准）
+# 运行全平台 4-Agent TDAD 评测（14 项基准）
 python -m server.eval_agent_platform
 
-# 运行全部 Python 单元测试（44 项）
-python -m unittest server.test_supervisor_graph server.test_critic_and_mcp server.test_rag server.test_travel server.test_state_graph -v
+# 运行消融对照实验 + 多轮指代/抗污染评测 + Badcase/成本报告
+python -m server.eval.ablation_eval
+
+# 运行全部 Python 单元测试（53 项）
+python -m unittest server.test_memory_multiturn_eval server.test_spatial server.test_supervisor_graph server.test_critic_and_mcp server.test_rag server.test_travel server.test_state_graph -v
 
 # 运行 Node 网关与前端工具单元测试（27 项）
 pnpm test
 ```
+
+### 实测消融对照实验结论（`server/eval/metrics_report.json`）
+
+| 对照实验 | 基线组（关闭优化） | 实验组（当前架构） | 实测提升 |
+| :--- | :---: | :---: | :---: |
+| **实验 A：5 表混合 RAG（12 项武汉票价/闭馆/预约/避坑真值）** | 关 RAG 启发式兜底：**0.0%（0/12）** | 开 5 表混合 RAG：**100.0%（12/12）** | **+100.0%** 事实准确度 |
+| **实验 B：单 Agent 全量 25 工具 vs 统一 Supervisor 动态裁剪（16 问）** | 每轮 **25 个工具 / 2,301 tokens**<br/>16 轮预估成本 `¥0.039952` | 每轮均值 **8.1 个工具 / 702.9 tokens**<br/>16 轮预估成本 `¥0.019491` | **-69.5%** 工具 Schema Token<br/>**-51.2%** 费用 · **100%** 跨领域工具隔离 |
+| **多轮指代承接与抗记忆污染（6 个多轮场景）** | 无状态 / 混存临时偏好易串台 | Checkpoint 实体承接 + 临时/稳定记忆分层 | **6/6（100%）** 通过 · **0** 记忆污染 |
+
+### 工程踩坑实录（真实定位与修复）
+
+1. **坑 1：多日行程出现“1→2→3→4→5”折返与食堂/奶茶混入**
+   - **根因**：初版在当日景点质心附近取最近两家餐馆，导致午/晚餐扎堆在同一校区，且 `optimize_day_order` 对超过 5 站直接跳过优化。
+   - **修复**：引入午餐/晚餐走廊锚点与 ≥600m 间距约束、多起点最近邻 + 2-opt 顺路优化（离线基准实测总里程从 `4,471m → 2,886m`，缩短 **35.5%**），并叠加高德类型码过滤 + RAG `non_meal` 黑名单（餐饮过滤准确率 **10/10**）。
+2. **坑 2：输入预算 ¥1,000 和 ¥5,000，最终报价全都落在 ¥739 附近**
+   - **根因**：`schedule_agent` 未将预算档位下发到餐厅/酒店候选筛选，且 `infer_hotel_tier` 上限锁死在 ¥480。
+   - **修复**：设计 4 档预算映射（`value / comfort / upscale / luxury`）联动 RAG 真实价位区间选店，并修正酒店按房间数而非人数计价（实测 600/1000/2000/5000 四档餐标与房价严格单调递增）。
+3. **坑 3：长期记忆“记性太好”导致临时场景污染下一轮**
+   - **根因**：把“今天带老人/带宝宝出门”这类单次临时上下文和“我家在光谷广场”这类稳定画像混存进同一长期记忆，导致用户下一轮说“明天我一个人去东湖”时仍被旧伴游偏好污染。
+   - **修复**：在 `user_memory_items` 拆分为 `stable`（稳定画像）与 `ephemeral`（绑定 `thread_id` + TTL 的临时上下文），且检测到“一个人/独自”时自动清理冲突的伴游临时记忆。
+4. **坑 4：等时圈初版在光谷广场查出 0 个 30 分钟公交可达景点**
+   - **根因**：探测池先按 `sourceTier` 官方权重排序，把 10km 外的武昌老城地标塞满了 Top-12 探测池；且深夜时段高德实时公交无班次返回空结果。
+   - **修复**：改为“距离优先 + 质量加分”的距离加权探测池，并对夜间无班次请求自动回退 `10:00` 日间基准班次，实测光谷广场 30 分钟 `amap_live_transit` 稳定返回 6 个可达点 + 8 顶点凸包多边形。
+5. **坑 5：架构“一头极重、三头极轻”的烟囱割裂与路由漏判**
+   - **根因**：最初将 StateGraph、RAG、Critic、Tracing 全堆在多日行程服务里，聊天侧另外 3 个专家退化成薄壳 Prompt；且消融实验首次运行立刻揪出“多日游提公交误拉 `commute_agent`”与“把第一天的餐厅换成…”漏路由两处真 Bug。
+   - **修复**：重构为统一 Python Supervisor `StateGraph` 单运行时，将 5 表 RAG、统一记忆、多约束核验、接地护栏与 SQLite Tracing 全部下沉为 4 个专家共享底座，并基于 `BadcaseCollector` 归因一次性修复两处路由缺陷，路由与跨领域隔离双双达到 **100%**。
 
 ---
 
@@ -151,7 +182,7 @@ pnpm test
 | `/api/agent/city/pulse` | `GET` | 武汉真实动态城市脉搏（高德 5 通道 TMC 实况 + 高德天气 + Open-Meteo AQI/降水 + 限行） |
 | `/api/agent/commute/audit` | `POST` | Commute Agent 多约束核验（过江限行 + 目的地闭馆/预约） |
 | `/api/agent/memory` / `/api/agent/memory/sync` | `GET` / `POST` | 统一 SQLite 长期记忆查询与前端画像同步 |
-| `/api/agent/traces` / `/api/travel/traces` | `GET` | 统一 OpenTelemetry 本地 Span 追踪视图 |
+| `/api/agent/traces` / `/api/agent/traces/report` | `GET` | 统一 OpenTelemetry SQLite 持久化 Span 追踪与 P50/P95/Token/CNY 成本报表 |
 | `/api/agent/threads` / `/api/agent/threads/{id}/history` | `GET` | 对话 Supervisor 状态图 Checkpoint 历史 |
 | `/api/travel/draft/stream` / `/api/travel/confirm/stream` | `POST` | 多日行程骨架生成（含 Critic/Reflexion）与 HITL 确认后算路校验 SSE |
 | `/api/travel/rag/{status,search,nearby,ingest,memory,feedback}` | `GET` / `POST` | 5 表混合 RAG 检索、周边按价选点、入库与反馈接口 |

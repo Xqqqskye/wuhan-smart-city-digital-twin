@@ -2953,6 +2953,12 @@ async def unified_agent_traces(limit: int = Query(default=60, ge=1, le=200), pre
     return recent_traces(limit=limit, name_prefix=prefix)
 
 
+@app.get("/api/agent/traces/report")
+async def unified_agent_traces_report(limit: int = Query(default=300, ge=1, le=1000)):
+    from server.telemetry import trace_report
+    return trace_report(limit=limit)
+
+
 @app.get("/api/agent/threads")
 async def unified_agent_threads(limit: int = Query(default=20, ge=1, le=50)):
     records = get_supervisor_checkpointer().list_threads(limit=limit)

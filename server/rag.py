@@ -33,7 +33,7 @@ import sqlite3
 import struct
 import threading
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -378,6 +378,9 @@ class LocalHybridRAG:
                     city TEXT NOT NULL DEFAULT '武汉市',
                     kind TEXT NOT NULL DEFAULT 'preference',
                     content TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'stable',
+                    thread_id TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT,
                     embedding BLOB,
                     embedding_model TEXT,
                     created_at TEXT NOT NULL
@@ -399,6 +402,15 @@ class LocalHybridRAG:
             )
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
             conn.commit()
+        # Non-destructive column upgrade for existing DB files without dropping embeddings
+        existing_cols = {row["name"] for row in conn.execute("PRAGMA table_info(user_memory_items)").fetchall()}
+        if "scope" not in existing_cols:
+            conn.execute("ALTER TABLE user_memory_items ADD COLUMN scope TEXT NOT NULL DEFAULT 'stable';")
+        if "thread_id" not in existing_cols:
+            conn.execute("ALTER TABLE user_memory_items ADD COLUMN thread_id TEXT NOT NULL DEFAULT '';")
+        if "expires_at" not in existing_cols:
+            conn.execute("ALTER TABLE user_memory_items ADD COLUMN expires_at TEXT;")
+        conn.commit()
         return conn
 
     def close(self) -> None:
@@ -1240,10 +1252,16 @@ class LocalHybridRAG:
                 tier_rank = 2 if entry["sourceTier"] == "official" else (1 if entry["category"] == "attraction" else 0)
                 matches.append((best_len, tier_rank, entry))
         matches.sort(key=lambda item: (-item[0], -item[1]))
-        return [
-            {
+        deduped: list[dict[str, Any]] = []
+        seen_names: set[str] = set()
+        for _, _, e in matches:
+            cname = e["canonicalName"]
+            if cname in seen_names:
+                continue
+            seen_names.add(cname)
+            deduped.append({
                 "id": e["id"],
-                "name": e["canonicalName"],
+                "name": cname,
                 "category": e["category"],
                 "zone": e["zone"],
                 "zoneLabel": e["zoneLabel"],
@@ -1257,9 +1275,10 @@ class LocalHybridRAG:
                 "sourceTier": e["sourceTier"],
                 "sourceUrl": e["sourceUrl"],
                 "summary": e["summary"],
-            }
-            for _, _, e in matches[:limit]
-        ]
+            })
+            if len(deduped) >= limit:
+                break
+        return deduped
 
     def explore_spatial_zone(
         self,
@@ -1422,7 +1441,28 @@ class LocalHybridRAG:
             self._conn.commit()
         return saved
 
-    # --- Episodic User Memory (Table 4) ---
+    # --- Episodic User Memory (Table 4: Stable Profile vs. Ephemeral Session Context) ---
+
+    EPHEMERAL_TAGS = (
+        "带宝宝", "带小孩", "带娃", "推婴儿车", "带老人", "陪老人", "扶老人", "和老人", "和宝宝",
+        "带行李", "拉行李", "赶时间", "今天下雨", "这一趟", "临时", "今天一个人",
+    )
+    COMPANION_EPHEMERAL_TAGS = ("带宝宝", "带小孩", "带娃", "推婴儿车", "带老人", "陪老人", "扶老人", "和老人", "和宝宝")
+    SOLO_OVERRIDE_RE = re.compile(r"一个人|独自|单人|自己出门|不带(?:老人|小孩|宝宝|娃)")
+
+    @classmethod
+    def classify_memory_scope(cls, content: str, explicit_scope: str | None = None) -> str:
+        if explicit_scope in {"stable", "ephemeral"}:
+            return explicit_scope
+        text = (content or "").strip()
+        if any(tag in text for tag in cls.EPHEMERAL_TAGS):
+            return "ephemeral"
+        return "stable"
+
+    @classmethod
+    def extract_ephemeral_tags(cls, text: str) -> list[str]:
+        raw = (text or "").strip()
+        return [tag for tag in cls.EPHEMERAL_TAGS if tag in raw]
 
     async def add_user_memory(
         self,
@@ -1431,6 +1471,9 @@ class LocalHybridRAG:
         user_id: str = "default",
         city: str = "武汉市",
         kind: str = "preference",
+        scope: str | None = None,
+        thread_id: str = "",
+        ttl_hours: float | None = None,
         client: httpx.AsyncClient | None = None,
         embed_fn=fetch_embeddings,
     ) -> dict[str, Any]:
@@ -1438,23 +1481,72 @@ class LocalHybridRAG:
         if not cleaned:
             raise ValueError("记忆内容不能为空")
         kind_clean = kind if kind in {"preference", "avoid", "trip_note"} else "preference"
+        resolved_scope = self.classify_memory_scope(cleaned, explicit_scope=scope)
         mem_id = f"mem-{uuid.uuid4().hex[:12]}"
         emb_blob = None
         if client is not None:
             vecs = await embed_fn(client, [f"[{city}][{kind_clean}] {cleaned}"], model=self.embedding_model, dimensions=self.embedding_dim)
             if vecs and len(vecs) == 1:
                 emb_blob = _pack_vector(vecs[0])
-        now = _utc_now()
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        expires_at = None
+        if resolved_scope == "ephemeral":
+            hours = ttl_hours if ttl_hours is not None else 6.0
+            expires_at = (now_dt + timedelta(hours=max(0.1, float(hours)))).isoformat()
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO user_memory_items (id, user_id, city, kind, content, embedding, embedding_model, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO user_memory_items (
+                    id, user_id, city, kind, content, scope, thread_id, expires_at,
+                    embedding, embedding_model, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (mem_id, user_id[:64], city[:40], kind_clean, cleaned, emb_blob, self.embedding_model if emb_blob else None, now),
+                (
+                    mem_id, user_id[:64], city[:40], kind_clean, cleaned, resolved_scope,
+                    (thread_id or "")[:64], expires_at, emb_blob,
+                    self.embedding_model if emb_blob else None, now,
+                ),
             )
             self._conn.commit()
-        return {"id": mem_id, "userId": user_id, "city": city, "kind": kind_clean, "content": cleaned, "createdAt": now}
+        return {
+            "id": mem_id, "userId": user_id, "city": city, "kind": kind_clean,
+            "scope": resolved_scope, "threadId": thread_id or "", "expiresAt": expires_at,
+            "content": cleaned, "createdAt": now,
+        }
+
+    def clear_ephemeral_memories(
+        self,
+        *,
+        user_id: str = "default",
+        thread_id: str | None = None,
+        companion_only: bool = False,
+    ) -> int:
+        """Clear expired or conflicting ephemeral session memories without touching stable profile."""
+        with self._lock:
+            if companion_only:
+                rows = self._conn.execute(
+                    "SELECT id, content FROM user_memory_items WHERE user_id = ? AND scope = 'ephemeral'",
+                    (user_id[:64],),
+                ).fetchall()
+                to_del = [r["id"] for r in rows if any(t in (r["content"] or "") for t in self.COMPANION_EPHEMERAL_TAGS)]
+                for mid in to_del:
+                    self._conn.execute("DELETE FROM user_memory_items WHERE id = ?", (mid,))
+                self._conn.commit()
+                return len(to_del)
+            if thread_id is not None:
+                cur = self._conn.execute(
+                    "DELETE FROM user_memory_items WHERE user_id = ? AND scope = 'ephemeral' AND thread_id = ?",
+                    (user_id[:64], thread_id[:64]),
+                )
+            else:
+                cur = self._conn.execute(
+                    "DELETE FROM user_memory_items WHERE user_id = ? AND scope = 'ephemeral'",
+                    (user_id[:64],),
+                )
+            self._conn.commit()
+            return int(cur.rowcount or 0)
 
     async def recall_user_memories(
         self,
@@ -1462,17 +1554,41 @@ class LocalHybridRAG:
         *,
         user_id: str = "default",
         city: str = "武汉市",
+        thread_id: str = "",
+        current_query: str = "",
         top_k: int = 5,
         client: httpx.AsyncClient | None = None,
         embed_fn=fetch_embeddings,
     ) -> list[dict[str, Any]]:
         city_key = (city or "武汉市").removesuffix("市")
+        now_iso = _utc_now()
+        effective_q = current_query or query or ""
+        solo_override = bool(self.SOLO_OVERRIDE_RE.search(effective_q))
+        if solo_override:
+            self.clear_ephemeral_memories(user_id=user_id, companion_only=True)
+
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM user_memory_items WHERE user_id = ? ORDER BY created_at DESC LIMIT 80",
                 (user_id[:64],),
             ).fetchall()
-        matching = [r for r in rows if r["city"].removesuffix("市") in (city_key, "")]
+
+        matching = []
+        for r in rows:
+            if r["city"].removesuffix("市") not in (city_key, ""):
+                continue
+            row_scope = r["scope"] if "scope" in r.keys() else "stable"
+            row_tid = r["thread_id"] if "thread_id" in r.keys() else ""
+            row_exp = r["expires_at"] if "expires_at" in r.keys() else None
+            if row_scope == "ephemeral":
+                if row_exp and now_iso > row_exp:
+                    continue
+                if thread_id and row_tid and row_tid != thread_id:
+                    continue
+                if solo_override and any(t in (r["content"] or "") for t in self.COMPANION_EPHEMERAL_TAGS):
+                    continue
+            matching.append(r)
+
         if not matching:
             return []
         q_vec = None
@@ -1495,7 +1611,14 @@ class LocalHybridRAG:
             scored.append((score, r))
         scored.sort(key=lambda pair: -pair[0])
         return [
-            {"id": r["id"], "kind": r["kind"], "content": r["content"], "score": round(sc, 4), "createdAt": r["created_at"]}
+            {
+                "id": r["id"],
+                "kind": r["kind"],
+                "scope": r["scope"] if "scope" in r.keys() else "stable",
+                "content": r["content"],
+                "score": round(sc, 4),
+                "createdAt": r["created_at"],
+            }
             for sc, r in scored[:top_k]
         ]
 

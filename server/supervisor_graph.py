@@ -529,7 +529,8 @@ ROUTING_RULES: list[tuple[str, re.Pattern[str]]] = [
         "itinerary_agent",
         re.compile(
             r"多日|行程|几日游|一日游|两日游|三日游|四日游|五日游|[1-5一二两三四五]天游|"
-            r"旅游规划|骨架|延误|重排|已完成前|换一个景点|换个景点|换家餐厅|换个酒店|"
+            r"旅游规划|骨架|延误|重排|已完成前|第[1-5一二三四五]天|"
+            r"换一个景点|换个景点|换家餐厅|换个酒店|把.{0,12}换成|"
             r"替换.{0,10}(?:景点|餐厅|酒店|站点)"
         ),
     ),
@@ -601,6 +602,10 @@ LIVE_PULSE_QUERY_RE = re.compile(
     r"实时路况|城市脉搏|现在堵不堵|堵不堵|全城路况|跨江.{0,4}(?:堵|路况|拥堵)|现在.{0,4}(?:天气|空气|路况)"
 )
 
+COREF_FOLLOWUP_RE = re.compile(
+    r"它|那里|那儿|那家|附近|周边|换地铁|改驾车|坐公交|开车呢|走路呢|骑车呢|离那|那个|那边|那附近"
+)
+
 
 def route_deterministic(
     user_request: str,
@@ -615,6 +620,10 @@ def route_deterministic(
     for agent_id, pattern in ROUTING_RULES:
         if pattern.search(text):
             matched.append(agent_id)
+
+    # Prevent multi-day itinerary requests mentioning "坐公交地铁/开车" from falsely activating commute_agent
+    if "itinerary_agent" in matched and "commute_agent" in matched and not re.search(r"从.{1,14}(?:去|到).{1,14}(?:怎么走|怎么去|路线|导航)", text):
+        matched = [aid for aid in matched if aid != "commute_agent"]
 
     # Context-aware reinforcement
     itinerary = ctx.get("itinerary") if isinstance(ctx, dict) else None
@@ -1104,8 +1113,9 @@ class UnifiedCitySupervisor:
         return {"route": route}
 
     async def _node_memory_and_rag_enrich(self, state: dict[str, Any]) -> dict[str, Any]:
-        """SHARED PLATFORM NODE: Runs unified SQLite memory sync + 5-table RAG + spatial/commute enrichment."""
+        """SHARED PLATFORM NODE: Unified SQLite memory (stable vs ephemeral) + multi-turn coref carry-over + 5-table RAG."""
         trace_id = state.get("traceId")
+        thread_id = str(state.get("threadId") or "")
         user_request = state.get("userRequest", "")
         context = state.get("context") or {}
         route = state.get("route") or {}
@@ -1117,15 +1127,57 @@ class UnifiedCitySupervisor:
             {"route_id": route.get("id", ""), "user_id": user_id},
             trace_id=trace_id,
         ) as attrs:
-            # 1. Unified SQLite memory sync (eliminates localStorage vs SQLite disconnect)
+            # 1. Unified SQLite memory sync (stable profile) + ephemeral session tag isolation
             profile = (context.get("memory") or {}).get("profile")
             if isinstance(profile, dict) and any(profile.get(k) for k in ("home", "work", "frequentPlaces")):
                 self.rag.sync_profile_memory(profile, user_id=user_id)
 
-            recalled_memories = await self.rag.recall_user_memories(user_request, user_id=user_id, top_k=5)
+            ephemeral_tags = self.rag.extract_ephemeral_tags(user_request)
+            if ephemeral_tags and not self.rag.SOLO_OVERRIDE_RE.search(user_request):
+                await self.rag.add_user_memory(
+                    f"本轮临时出行场景：{'、'.join(ephemeral_tags)}",
+                    user_id=user_id,
+                    city="武汉市",
+                    kind="trip_note",
+                    scope="ephemeral",
+                    thread_id=thread_id,
+                    ttl_hours=3.0,
+                )
 
-            # 2. Deterministic mentioned Wuhan places extraction (O(N) fast exact/alias index)
+            recalled_memories = await self.rag.recall_user_memories(
+                user_request,
+                user_id=user_id,
+                thread_id=thread_id,
+                current_query=user_request,
+                top_k=5,
+            )
+
+            # 2. Deterministic mentioned Wuhan places extraction + multi-turn Checkpoint entity carry-over
             mentioned_places = self.rag.extract_mentioned_places(user_request, limit=6)
+            carried_over_entities: list[str] = []
+            prev_anchor: dict[str, Any] | None = None
+            prev_zone: str | None = None
+
+            if thread_id and self.checkpointer is not None:
+                prev_cp = self.checkpointer.get_latest(thread_id)
+                if prev_cp and isinstance(prev_cp.state, dict):
+                    prev_state = prev_cp.state
+                    prev_anchor = prev_state.get("lastAnchor")
+                    prev_zone = prev_state.get("lastZone")
+                    prev_places = prev_state.get("mentionedPlaces") or []
+                    if not mentioned_places and prev_places and COREF_FOLLOWUP_RE.search(user_request):
+                        mentioned_places = prev_places[:4]
+                        carried_over_entities = [p["name"] for p in mentioned_places if p.get("name")]
+
+            # Resolve pronoun-expanded query for RAG/corridor/isochrone when user says "它/那里/附近"
+            effective_request = user_request
+            anchor_name_fallback = (
+                mentioned_places[0]["name"]
+                if mentioned_places
+                else ((prev_anchor or {}).get("name") if isinstance(prev_anchor, dict) else "")
+            )
+            if anchor_name_fallback and COREF_FOLLOWUP_RE.search(user_request):
+                effective_request = re.sub(r"那它|那里|那儿|它|那附近|那边", anchor_name_fallback, user_request)
 
             # 3. Hybrid RAG knowledge search for Wuhan places/rules/dining/spatial/city queries
             rag_hits: list[dict[str, Any]] = []
@@ -1133,18 +1185,18 @@ class UnifiedCitySupervisor:
                 "city_intel_agent" in sub_agents
                 or "map_agent" in sub_agents
                 or bool(mentioned_places)
-                or bool(SPATIAL_EXPLORE_RE.search(user_request))
+                or bool(SPATIAL_EXPLORE_RE.search(effective_request))
             )
             if need_rag:
-                rag_hits = await self.rag.search(user_request, city="武汉市", top_k=4)
+                rag_hits = await self.rag.search(effective_request, city="武汉市", top_k=4)
 
             # 4. Domain-specific deterministic enrichers (making commute & map agents deeply intelligent!)
             commute_audit = None
             if "commute_agent" in sub_agents:
                 commute_audit = audit_commute_constraints(
-                    user_request,
+                    effective_request,
                     mentioned_places,
-                    mode="driving" if re.search(r"驾车|开车|自驾", user_request) else "auto",
+                    mode="driving" if re.search(r"驾车|开车|自驾", effective_request) else "auto",
                 )
 
             spatial_explore = None
@@ -1176,20 +1228,20 @@ class UnifiedCitySupervisor:
                     return "driving"
                 return default_mode
 
-            price_match = re.search(r"(?:人均|预算|不超过|以内|以下)\s*(\d{2,4})", user_request)
+            price_match = re.search(r"(?:人均|预算|不超过|以内|以下)\s*(\d{2,4})", effective_request)
             max_price = float(price_match.group(1)) if price_match else None
-            res_free = bool(re.search(r"免预约|不用预约|无需预约", user_request))
+            res_free = bool(re.search(r"免预约|不用预约|无需预约", effective_request))
 
             # 4a. Route Corridor Buffer Search (real Amap road polyline + Haversine buffer)
-            cor_match = CORRIDOR_QUERY_RE.search(user_request)
+            cor_match = CORRIDOR_QUERY_RE.search(effective_request)
             if cor_match:
-                buf_match = re.search(r"(\d{3,4})\s*(?:米|m)", user_request, re.IGNORECASE)
+                buf_match = re.search(r"(\d{3,4})\s*(?:米|m)", effective_request, re.IGNORECASE)
                 buf_m = int(buf_match.group(1)) if buf_match else 800
                 route_corridor = await route_corridor_search(
                     cor_match.group(1).strip(),
                     cor_match.group(2).strip(),
-                    mode=_infer_mode(user_request, "driving"),
-                    category=_infer_cat(user_request),
+                    mode=_infer_mode(effective_request, "driving"),
+                    category=_infer_cat(effective_request),
                     buffer_m=max(200, min(3000, buf_m)),
                     max_price=max_price,
                     reservation_free_only=res_free,
@@ -1199,17 +1251,19 @@ class UnifiedCitySupervisor:
                 )
 
             # 4b. Real-Road Isochrone Reachability Analysis
-            iso_match = ISOCHRONE_QUERY_RE.search(user_request)
+            iso_match = ISOCHRONE_QUERY_RE.search(effective_request)
             if iso_match and not route_corridor:
                 anchor_text = re.sub(r"^(?:请问|帮我查|查一下|看看|从)", "", iso_match.group(1)).strip()
+                if anchor_text in {"那", "那里", "那儿", "它", "这", "这里"} and anchor_name_fallback:
+                    anchor_text = anchor_name_fallback
                 max_mins = int(iso_match.group(2))
-                iso_cat = _infer_cat(user_request)
+                iso_cat = _infer_cat(effective_request)
                 if iso_cat in {"charging", "parking"}:
                     iso_cat = None
                 isochrone_reachable = await isochrone_reachable_search(
                     anchor_text,
                     max_minutes=max_mins,
-                    mode=_infer_mode(user_request, "transit"),
+                    mode=_infer_mode(effective_request, "transit"),
                     category=iso_cat,
                     max_price=max_price,
                     reservation_free_only=res_free,
@@ -1218,28 +1272,58 @@ class UnifiedCitySupervisor:
                     trace_id=trace_id,
                 )
 
-            # 4c. Zone Spatial Exploration fallback when not corridor/isochrone
-            if "map_agent" in sub_agents and not route_corridor and not isochrone_reachable and SPATIAL_EXPLORE_RE.search(user_request):
-                cat = _infer_cat(user_request)
+            # 4c. Zone Spatial Exploration or Nearby Carry-Over Search
+            if not route_corridor and not isochrone_reachable and (
+                ("map_agent" in sub_agents and SPATIAL_EXPLORE_RE.search(effective_request))
+                or (carried_over_entities and re.search(r"附近|周边|好吃|餐厅|美食|景点", user_request))
+            ):
+                cat = _infer_cat(effective_request)
                 if cat in {"charging", "parking"}:
                     cat = None
-                spatial_explore = self.rag.explore_spatial_zone(
-                    category=cat,
-                    max_price=max_price,
-                    reservation_free_only=res_free,
-                    query=user_request,
-                    limit=6,
-                )
+                if mentioned_places and mentioned_places[0].get("gcj") and re.search(r"附近|周边", user_request):
+                    lng, lat = mentioned_places[0]["gcj"]
+                    near_items = self.rag.search_nearby_places(
+                        lng, lat, category=cat or "food", radius_m=1500, max_price=max_price, limit=6
+                    )
+                    spatial_explore = {
+                        "zone": mentioned_places[0].get("zone"),
+                        "anchor": mentioned_places[0]["name"],
+                        "count": len(near_items),
+                        "places": near_items,
+                        "corridors": self.rag.get_place_relations(mentioned_places[0]["id"])[:4],
+                    }
+                else:
+                    spatial_explore = self.rag.explore_spatial_zone(
+                        zone=prev_zone if (carried_over_entities and not mentioned_places) else None,
+                        category=cat,
+                        max_price=max_price,
+                        reservation_free_only=res_free,
+                        query=effective_request,
+                        limit=6,
+                    )
 
             # 4d. Live Dynamic City Pulse (real Amap TMC 5 corridors + live weather + Open-Meteo AQI/rain)
-            if LIVE_PULSE_QUERY_RE.search(user_request) or (
-                "city_intel_agent" in sub_agents and re.search(r"路况|拥堵|天气|空气|AQI", user_request)
+            if LIVE_PULSE_QUERY_RE.search(effective_request) or (
+                "city_intel_agent" in sub_agents and re.search(r"路况|拥堵|天气|空气|AQI", effective_request)
             ):
                 live_city_pulse = await fetch_live_city_pulse(trace_id=trace_id)
 
+            # Persist anchor & zone for multi-turn continuity in next Checkpoint
+            last_anchor = prev_anchor
+            last_zone = prev_zone
+            if isochrone_reachable and isochrone_reachable.get("ok"):
+                last_anchor = isochrone_reachable.get("anchor")
+            elif route_corridor and route_corridor.get("ok"):
+                last_anchor = route_corridor.get("destination")
+            elif mentioned_places:
+                last_anchor = {"name": mentioned_places[0]["name"], "gcj": mentioned_places[0].get("gcj")}
+                last_zone = mentioned_places[0].get("zone") or last_zone
+
             attrs["rag_hits"] = len(rag_hits)
             attrs["mentioned_places"] = len(mentioned_places)
+            attrs["carried_over"] = len(carried_over_entities)
             attrs["memories"] = len(recalled_memories)
+            attrs["ephemeral_tags"] = ",".join(ephemeral_tags)
             attrs["has_commute_audit"] = bool(commute_audit)
             attrs["has_spatial_explore"] = bool(spatial_explore)
             attrs["has_route_corridor"] = bool(route_corridor and route_corridor.get("ok"))
@@ -1249,7 +1333,11 @@ class UnifiedCitySupervisor:
         return {
             "userId": user_id,
             "recalledMemories": recalled_memories,
+            "ephemeralTags": ephemeral_tags,
             "mentionedPlaces": mentioned_places,
+            "carriedOverEntities": carried_over_entities,
+            "lastAnchor": last_anchor,
+            "lastZone": last_zone,
             "ragHits": rag_hits,
             "commuteAudit": commute_audit,
             "spatialExplore": spatial_explore,
@@ -1305,8 +1393,8 @@ class UnifiedCitySupervisor:
                         "category": p["category"],
                         "zoneLabel": p["zoneLabel"],
                         "gcj": p["gcj"],
-                        "price": p["price"],
-                        "reservationPolicy": p["reservationPolicy"],
+                        "price": p.get("price"),
+                        "reservationPolicy": p.get("reservationPolicy"),
                         "summary": _clamp_text(p.get("summary") or "", 100),
                     }
                     for p in (se.get("places") or [])[:6]
@@ -1407,6 +1495,11 @@ class UnifiedCitySupervisor:
                     final_synthesis=final_synthesis,
                 )
             attrs["ok"] = bool(result.get("ok"))
+            usage = result.get("usage") or {}
+            if isinstance(usage, dict):
+                attrs["prompt_tokens"] = int(usage.get("prompt_tokens") or 0)
+                attrs["completion_tokens"] = int(usage.get("completion_tokens") or 0)
+                attrs["model"] = self._api_config()[2]
 
         if not result.get("ok"):
             return {"error": result.get("error") or "智能体推理失败", "llmOk": False}
@@ -1634,6 +1727,8 @@ class UnifiedCitySupervisor:
                     else None
                 ),
                 "liveCityPulse": final_state.get("liveCityPulse"),
+                "carriedOverEntities": final_state.get("carriedOverEntities") or [],
+                "ephemeralTags": final_state.get("ephemeralTags") or [],
                 "graph": {
                     "threadId": run_result.thread_id,
                     "checkpointId": run_result.checkpoint_id,
