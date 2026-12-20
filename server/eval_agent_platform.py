@@ -20,6 +20,7 @@ from typing import Any
 from server.critic import audit_commute_constraints
 from server.eval_travel import _run_offline_eval as run_travel_evals
 from server.rag import LocalHybridRAG
+from server.spatial import isochrone_reachable_search, route_corridor_search
 from server.state_graph import SQLiteCheckpointer
 from server.supervisor_graph import UnifiedCitySupervisor, route_deterministic
 from server.telemetry import clear_traces, recent_traces
@@ -128,6 +129,33 @@ async def _eval_platform() -> list[dict[str, Any]]:
             "passed": ok,
             "ms": round((time.monotonic() - t0) * 1000, 1),
             "detail": f"retried={res['payload']['agent']['retried']}, mem={len(mem)}, spans={tr['count']}",
+        })
+
+        # Case 6: Route Corridor Buffer Search (point-to-polyline geometry)
+        t0 = time.monotonic()
+        cor = await route_corridor_search(
+            "黄鹤楼", "武汉大学", mode="driving", category="food", buffer_m=900, limit=6, rag=rag, client=None
+        )
+        ok = cor["ok"] and cor["count"] >= 2 and all(p["distanceToRouteM"] <= 900 for p in cor["places"])
+        cases.append({
+            "name": "spatial_route_corridor_buffer",
+            "passed": ok,
+            "ms": round((time.monotonic() - t0) * 1000, 1),
+            "detail": f"places={cor['count']}, bufferM={cor['bufferM']}, polyPts={len(cor.get('corridorCoords') or [])}",
+        })
+
+        # Case 7: Real-Road Isochrone Reachability + Convex Hull Polygon
+        t0 = time.monotonic()
+        iso = await isochrone_reachable_search(
+            "黄鹤楼", max_minutes=25, mode="transit", category="attraction",
+            reservation_free_only=True, limit=6, use_live_routing=False, rag=rag, client=None,
+        )
+        ok = iso["ok"] and iso["count"] >= 2 and all(p["travelMinutes"] <= 25 for p in iso["places"]) and len(iso["isochronePolygon"]) >= 4
+        cases.append({
+            "name": "spatial_isochrone_reachability",
+            "passed": ok,
+            "ms": round((time.monotonic() - t0) * 1000, 1),
+            "detail": f"reachable={iso['count']}, maxMin=25, hullVerts={len(iso['isochronePolygon'])}",
         })
     finally:
         cp.close()

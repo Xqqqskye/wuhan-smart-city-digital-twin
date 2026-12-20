@@ -41,7 +41,7 @@ import { mapboxToken } from '../utils/token';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import Marker from './Marker.vue'; // 路径根据实际情况调整
 import RouteNavigator from './RouteNavigator.vue';
-import { searchPOI } from '@/utils/amapAPI';
+import { gcj02ToWgs84, searchPOI } from '@/utils/amapAPI';
 import { workspaceMapPadding, WUHAN_BOUNDS, WUHAN_CENTER } from '@/utils/mapView';
 import { shouldRender3D } from '@/utils/renderPreferences';
 import { itineraryGeoJSON, setItineraryLayers } from '@/utils/travelMap';
@@ -417,6 +417,17 @@ async function setTrafficLayers({ districts, realtime } = {}) {
   return { message: notes.join('，') || '交通图层状态未变化', data: ctrl.getState() };
 }
 
+function clearSpatialOverlayLayers() {
+  const m = map.value;
+  if (!m) return;
+  ['agent-spatial-corridor-line', 'agent-spatial-isochrone-fill', 'agent-spatial-isochrone-line'].forEach(id => {
+    if (m.getLayer(id)) m.removeLayer(id);
+  });
+  ['agent-spatial-corridor', 'agent-spatial-isochrone'].forEach(id => {
+    if (m.getSource(id)) m.removeSource(id);
+  });
+}
+
 async function highlightPlacesOnMap(args = {}) {
   const rawPlaces = Array.isArray(args.places) ? args.places : [];
   const places = rawPlaces
@@ -433,28 +444,79 @@ async function highlightPlacesOnMap(args = {}) {
   ensureCityMode();
   markers.splice(0).forEach(marker => marker.remove());
   markerRef.value?.clearAllMarkers?.();
+  clearSpatialOverlayLayers();
 
   const catColors = { attraction: '#168ca9', food: '#d97706', hotel: '#6366f1', other: '#0f766e' };
   const bounds = new mapboxgl.LngLatBounds();
+
+  // Optional real road corridor polyline overlay (GCJ-02 -> WGS-84)
+  if (Array.isArray(args.corridorCoords) && args.corridorCoords.length >= 2) {
+    const wgsLine = args.corridorCoords
+      .filter(pt => Array.isArray(pt) && pt.length >= 2)
+      .map(([lng, lat]) => gcj02ToWgs84(Number(lng), Number(lat)));
+    if (wgsLine.length >= 2) {
+      map.value.addSource('agent-spatial-corridor', {
+        type: 'geojson',
+        data: { type: 'Feature', geometry: { type: 'LineString', coordinates: wgsLine } }
+      });
+      map.value.addLayer({
+        id: 'agent-spatial-corridor-line',
+        type: 'line',
+        source: 'agent-spatial-corridor',
+        paint: { 'line-color': '#0f766e', 'line-width': 4.5, 'line-opacity': 0.85, 'line-dasharray': [2, 1] }
+      });
+      wgsLine.forEach(pt => bounds.extend(pt));
+    }
+  }
+
+  // Optional real-road isochrone reachability polygon overlay (GCJ-02 -> WGS-84)
+  if (Array.isArray(args.isochronePolygon) && args.isochronePolygon.length >= 4) {
+    const wgsRing = args.isochronePolygon
+      .filter(pt => Array.isArray(pt) && pt.length >= 2)
+      .map(([lng, lat]) => gcj02ToWgs84(Number(lng), Number(lat)));
+    if (wgsRing.length >= 4) {
+      map.value.addSource('agent-spatial-isochrone', {
+        type: 'geojson',
+        data: { type: 'Feature', geometry: { type: 'Polygon', coordinates: [wgsRing] } }
+      });
+      map.value.addLayer({
+        id: 'agent-spatial-isochrone-fill',
+        type: 'fill',
+        source: 'agent-spatial-isochrone',
+        paint: { 'fill-color': '#14b8a6', 'fill-opacity': 0.16 }
+      });
+      map.value.addLayer({
+        id: 'agent-spatial-isochrone-line',
+        type: 'line',
+        source: 'agent-spatial-isochrone',
+        paint: { 'line-color': '#0f766e', 'line-width': 2.2, 'line-dasharray': [3, 2] }
+      });
+      wgsRing.forEach(pt => bounds.extend(pt));
+    }
+  }
+
   places.forEach((place, idx) => {
+    const [wgsLng, wgsLat] = gcj02ToWgs84(place.lng, place.lat);
     const el = document.createElement('div');
     el.style.cssText = `width:26px;height:26px;border-radius:50%;background:${catColors[place.category] || '#168ca9'};color:#fff;font:700 12px/26px Arial,sans-serif;text-align:center;border:2px solid #fff;box-shadow:0 4px 12px rgba(15,40,60,.35);cursor:pointer;`;
     el.textContent = String(idx + 1);
-    const popupHtml = `<div style="font-size:12px;line-height:1.5;max-width:210px"><strong>${idx + 1}. ${place.name}</strong>${place.summary ? `<div style="color:#4b6872;margin-top:3px">${place.summary}</div>` : ''}</div>`;
+    const popupHtml = `<div style="font-size:12px;line-height:1.5;max-width:220px"><strong>${idx + 1}. ${place.name}</strong>${place.summary ? `<div style="color:#4b6872;margin-top:3px">${place.summary}</div>` : ''}</div>`;
     const popup = new mapboxgl.Popup({ offset: 18, closeButton: false }).setHTML(popupHtml);
-    const marker = new mapboxgl.Marker({ element: el }).setLngLat([place.lng, place.lat]).setPopup(popup).addTo(map.value);
+    const marker = new mapboxgl.Marker({ element: el }).setLngLat([wgsLng, wgsLat]).setPopup(popup).addTo(map.value);
     markers.push(marker);
-    bounds.extend([place.lng, place.lat]);
+    bounds.extend([wgsLng, wgsLat]);
   });
 
-  if (places.length === 1) {
-    map.value.flyTo({ center: [places[0].lng, places[0].lat], zoom: 15.2, duration: 800 });
+  if (places.length === 1 && !args.corridorCoords?.length && !args.isochronePolygon?.length) {
+    const [wgsLng, wgsLat] = gcj02ToWgs84(places[0].lng, places[0].lat);
+    map.value.flyTo({ center: [wgsLng, wgsLat], zoom: 15.2, duration: 800 });
   } else {
     map.value.fitBounds(bounds, { padding: { top: 90, bottom: 90, left: 100, right: 390 }, maxZoom: 14.8, duration: 900 });
   }
   const title = String(args.title || '空间检索点位').trim();
+  const extra = args.corridorCoords?.length ? ' + 路线走廊图层' : (args.isochronePolygon?.length ? ' + 等时圈可达多边形' : '');
   return {
-    message: `已在地图高亮标出 ${places.length} 个点位（${title}）`,
+    message: `已在地图高亮标出 ${places.length} 个点位（${title}${extra}）`,
     data: { title, count: places.length, places: places.map(p => p.name) }
   };
 }
@@ -515,6 +577,7 @@ async function executeAgentAction(action) {
       return { message: `已打开${args.tool === 'draw' ? '智能绘图' : '路径导航'}工具` };
     case 'clear_route':
       toolTab.value = 'route';
+      clearSpatialOverlayLayers();
       routeNavigatorRef.value?.clearRoute?.({ notifyTrip: false });
       emit('trip-replaced');
       return { message: '已清除当前路线' };

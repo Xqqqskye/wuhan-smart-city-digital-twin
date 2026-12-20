@@ -56,9 +56,9 @@ if (restoredMessages.length !== memory.value.messages.length) {
 }
 const suggestions = ['从黄鹤楼去武汉站，坐公交地铁，尽量少走路', '武汉现在有什么热点', '从黄鹤楼去武汉大学附近充电桩', '今天限行吗'];
 const starterCards = [
-  { icon: 'bus', title: '从黄鹤楼去武汉站', description: '多约束核验 · 路线/限行/闭馆', prompt: suggestions[0] },
-  { icon: 'bolt', title: '探索武昌片区并在地图标点', description: '空间 RAG · 免预约景点与走廊', prompt: '武昌核心片区有哪些免预约景点和口碑餐厅？请在地图上标出来。' },
-  { icon: 'globe', title: '看看城市正在发生什么', description: 'RAG 事实 + 联网检索来源', prompt: suggestions[1] },
+  { icon: 'bus', title: '沿线顺路美食 + 路线走廊', description: '空间缓冲区 · 路线高亮点位', prompt: '从黄鹤楼去武汉站沿线800米内有哪些口碑餐厅？请在地图上标出来。' },
+  { icon: 'bolt', title: '30分钟公交可达圈探索', description: '真实路网等时圈 · 免预约景点', prompt: '从光谷广场出发坐地铁30分钟内可达哪些免预约景点？请在地图标出来。' },
+  { icon: 'globe', title: '武汉实时动态城市脉搏', description: '高德 TMC 实时路况 + 天气 + AQI', prompt: '武汉现在实时路况堵不堵？看看跨江拥堵、天气、空气质量和限行。' },
   { icon: 'route', title: '规划两天武汉行程', description: 'StateGraph · 反思质检与预算分档', prompt: '请规划从明天开始的武汉两日游，一个人，偏好历史文化，团队预算800元，节奏适中，从首个景点开始，坐公交地铁。' }
 ];
 const profileOpen = ref(false);
@@ -344,6 +344,9 @@ async function send(preset = '') {
         agent: data.agent || null,
         grounding: data.grounding || null,
         commuteAudit: data.commuteAudit || null,
+        routeCorridor: data.routeCorridor || null,
+        isochroneReachable: data.isochroneReachable || null,
+        liveCityPulse: data.liveCityPulse || null,
         graph: data.graph || null,
         plan: Array.isArray(data.plan) ? data.plan : [],
         sources: actions.length ? [] : gatheredSources,
@@ -619,6 +622,9 @@ onBeforeUnmount(() => {
             <div v-else-if="message.agent?.label" class="agent-meta-row">
               <em class="agent-route-tag" :title="`运行时：${message.agent.runtime || 'supervisor'} · 工具数：${message.agent.toolCount ?? 0}`">{{ message.agent.label }}</em>
               <em v-if="message.grounding" class="grounding-tag" :class="{ warn: !message.grounding.passed }" :title="`RAG 证据：${message.grounding.ragHitsCount ?? 0} · 实体事实：${message.grounding.mentionedPlacesCount ?? 0}`">接地 {{ message.grounding.groundingScore }}%</em>
+              <em v-if="message.routeCorridor" class="spatial-tag">路线走廊 · {{ message.routeCorridor.bufferM }}m</em>
+              <em v-if="message.isochroneReachable" class="spatial-tag">等时圈 · {{ message.isochroneReachable.maxMinutes }}分</em>
+              <em v-if="message.liveCityPulse?.realtime" class="pulse-tag">实时 TMC 脉搏</em>
               <em v-if="message.commuteAudit?.warnings?.length" class="audit-tag" :class="{ blocking: message.commuteAudit.blockingCount > 0 }">约束核验 {{ message.commuteAudit.warnings.length }}</em>
             </div>
             <p>{{ message.content }}</p>
@@ -714,6 +720,8 @@ onBeforeUnmount(() => {
 .grounding-tag.warn{color:#9a5b13;background:#fef3df;border-color:#f4d7a1}
 .audit-tag{display:inline-block;padding:2px 6px;border-radius:5px;font:8px/1.4 sans-serif;font-style:normal;color:#8a4f0e;background:#fff4e2;border:1px solid #f2d39c}
 .audit-tag.blocking{color:#a82a1e;background:#fde9e7;border-color:#f3bab4}
+.spatial-tag{display:inline-block;padding:2px 6px;border-radius:5px;font:8px/1.4 sans-serif;font-style:normal;color:#0f5f58;background:#dff7f4;border:1px solid #b5e6df}
+.pulse-tag{display:inline-block;padding:2px 6px;border-radius:5px;font:8px/1.4 sans-serif;font-style:normal;color:#5b21b6;background:#efe9fe;border:1px solid #d5c4fb}
 .task-plan{margin:5px 0 0;padding:7px 8px;display:grid;gap:5px;border:1px solid #d4e9ee;border-radius:8px;background:#f8fcfd;list-style:none}.task-plan li{display:flex;align-items:flex-start;gap:6px;color:#52717c;font-size:9px;line-height:1.45}.task-plan i{width:15px;height:15px;flex:0 0 15px;display:grid;place-items:center;border-radius:50%;color:#fff;background:#25a8c6;font:normal 8px/1 Arial}
 .web-sources{margin-top:6px;padding:7px;border:1px solid #cde5eb;border-radius:9px;background:#f8fcfd}.source-heading{margin-bottom:5px;display:flex;align-items:center;justify-content:space-between;gap:6px}.source-heading>span{color:#178da8;font:7px/1 monospace;letter-spacing:.13em}.source-heading>small{color:#8a9da4;font-size:7px}.web-sources>a{padding:5px 4px;display:grid;grid-template-columns:16px 1fr 10px;align-items:center;gap:5px;color:#335d6c;text-decoration:none;border-top:1px solid #e5f0f3}.web-sources>a:first-of-type{border-top:0}.web-sources>a>i{width:15px;height:15px;display:grid;place-items:center;border-radius:50%;color:#fff;background:#29a8c8;font:normal 7px/1 Arial}.web-sources>a>span{min-width:0;display:flex;flex-direction:column;gap:2px}.web-sources a b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:8px}.web-sources a small{color:#8a9da4;font-size:7px}.web-sources a em{color:#28a4c2;font-size:9px;font-style:normal}.web-sources>a:hover b{color:#168ca9}
 .thinking{display:flex;align-items:center;gap:4px;padding:10px !important}

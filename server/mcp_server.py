@@ -27,6 +27,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from server.rag import ZONE_LABELS, get_rag_engine
+from server.spatial import fetch_live_city_pulse, isochrone_reachable_search, route_corridor_search
 from server.telemetry import trace_span
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,7 +128,7 @@ TOOLS_CATALOG = [
     },
     {
         "name": "realtime_traffic",
-        "description": "读取武汉 13 个行政区交通拥堵指数汇总（本地示例路况服务）。",
+        "description": "获取武汉五大核心通道的真实高德实时路况（TMC 拥堵状态、实测车速与拥堵指数），离线时自动回退至行政区样例。",
         "inputSchema": {
             "type": "object",
             "properties": {"district": {"type": "string", "default": ""}},
@@ -141,10 +142,54 @@ TOOLS_CATALOG = [
             "properties": {"date": {"type": "string", "description": "YYYY-MM-DD，留空为今日"}},
         },
     },
+    {
+        "name": "wuhan_route_corridor_search",
+        "description": "沿真实高德路线缓冲区检索：找出从起点到终点沿线指定米数（bufferM）内的景点、口碑餐厅、酒店、充电站或停车场，返回距路线距离与行程进度。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "origin": {"type": "string", "description": "起点，如黄鹤楼"},
+                "destination": {"type": "string", "description": "终点，如武汉站"},
+                "mode": {"type": "string", "enum": ["driving", "transit", "walking", "bicycling"], "default": "driving"},
+                "category": {"type": "string", "enum": ["attraction", "food", "hotel", "charging", "parking"]},
+                "bufferM": {"type": "integer", "default": 800},
+                "maxPrice": {"type": "number"},
+                "reservationFreeOnly": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "default": 6},
+            },
+            "required": ["origin", "destination"],
+        },
+    },
+    {
+        "name": "wuhan_isochrone_reachable",
+        "description": "基于真实路网的 N 分钟等时圈可达性分析：找出从指定锚点出发在 maxMinutes 内步行/骑行/公交地铁/驾车可达的景点或餐厅，并返回可达多边形。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "anchor": {"type": "string", "description": "出发锚点，如光谷广场、黄鹤楼"},
+                "maxMinutes": {"type": "integer", "default": 30},
+                "mode": {"type": "string", "enum": ["transit", "driving", "walking", "bicycling"], "default": "transit"},
+                "category": {"type": "string", "enum": ["attraction", "food", "hotel"]},
+                "maxPrice": {"type": "number"},
+                "reservationFreeOnly": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "default": 6},
+            },
+            "required": ["anchor"],
+        },
+    },
+    {
+        "name": "wuhan_live_city_pulse",
+        "description": "融合高德 5 条主干道实时 TMC 路况、高德实时天气、Open-Meteo 实时空气质量与未来 6 小时降水概率、以及长江大桥限行的武汉实时动态城市脉搏。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"forceRefresh": {"type": "boolean", "default": False}},
+        },
+    },
 ]
 
 RESOURCES_CATALOG = [
     {"uri": "wuhan://rag/status", "name": "武汉 RAG 知识库实时状态", "mimeType": "application/json"},
+    {"uri": "wuhan://city/live_pulse", "name": "武汉实时动态城市脉搏（路况/天气/AQI/限行）", "mimeType": "application/json"},
     *[
         {"uri": f"wuhan://zones/{z}/places", "name": f"武汉片区实体清单：{label}", "mimeType": "application/json"}
         for z, label in ZONE_LABELS.items()
@@ -276,10 +321,55 @@ async def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             return {"count": len(official_first), "results": official_first}
 
         if name == "realtime_traffic":
+            pulse = await fetch_live_city_pulse(client=_http_client)
+            if pulse.get("realtime"):
+                q = str(args.get("district") or "").strip()
+                corridors = pulse["traffic"]["corridors"]
+                if q:
+                    filtered = [c for c in corridors if q in c.get("name", "") or q in c.get("zone", "")]
+                    corridors = filtered or corridors
+                return {
+                    "source": "amap_live_tmcs",
+                    "realtime": True,
+                    "fetchedAt": pulse["fetchedAt"],
+                    "cityAvgCongestionIndex": pulse["traffic"]["cityAvgCongestionIndex"],
+                    "cityAvgSpeedKmh": pulse["traffic"]["cityAvgSpeedKmh"],
+                    "corridors": corridors,
+                }
             return _read_traffic_districts(str(args.get("district") or ""))
 
         if name == "wuhan_traffic_restriction":
             return _wuhan_restriction(args.get("date"))
+
+        if name == "wuhan_route_corridor_search":
+            return await route_corridor_search(
+                str(args.get("origin") or ""),
+                str(args.get("destination") or ""),
+                mode=str(args.get("mode") or "driving"),
+                category=args.get("category"),
+                buffer_m=int(args.get("bufferM") or 800),
+                max_price=args.get("maxPrice"),
+                reservation_free_only=bool(args.get("reservationFreeOnly")),
+                limit=int(args.get("limit") or 6),
+                rag=rag,
+                client=_http_client,
+            )
+
+        if name == "wuhan_isochrone_reachable":
+            return await isochrone_reachable_search(
+                str(args.get("anchor") or ""),
+                max_minutes=int(args.get("maxMinutes") or 30),
+                mode=str(args.get("mode") or "transit"),
+                category=args.get("category"),
+                max_price=args.get("maxPrice"),
+                reservation_free_only=bool(args.get("reservationFreeOnly")),
+                limit=int(args.get("limit") or 6),
+                rag=rag,
+                client=_http_client,
+            )
+
+        if name == "wuhan_live_city_pulse":
+            return await fetch_live_city_pulse(force_refresh=bool(args.get("forceRefresh")), client=_http_client)
 
         raise ValueError(f"未知 MCP 工具：{name}")
 
@@ -288,6 +378,8 @@ async def _read_resource(uri: str) -> dict[str, Any]:
     rag = get_rag_engine()
     if uri == "wuhan://rag/status":
         return rag.status()
+    if uri == "wuhan://city/live_pulse":
+        return await fetch_live_city_pulse(client=_http_client)
     m_zone = re.match(r"^wuhan://zones/([a-z_]+)/places$", uri)
     if m_zone:
         zone = m_zone.group(1)

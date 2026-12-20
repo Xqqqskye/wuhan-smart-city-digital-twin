@@ -1,5 +1,5 @@
 export const CITY_AGENT_ACTIONS = new Set([
-  'enter_city', 'show_globe', 'fly_to', 'set_map_style', 'toggle_3d',
+  'enter_city', 'show_globe', 'fly_to', 'highlight_places', 'set_map_style', 'toggle_3d',
   'set_view', 'show_facilities', 'toggle_traffic_layer', 'plan_trip', 'plan_itinerary', 'confirm_itinerary',
   'replace_itinerary_stop', 'delay_itinerary', 'navigate', 'open_tool', 'clear_route',
   'query_weather', 'query_air_quality', 'query_restriction', 'query_traffic', 'query_city_web',
@@ -9,7 +9,8 @@ export const CITY_AGENT_ACTIONS = new Set([
 export const DEFAULT_EXTERNAL_TOOLS = [
   'realtime_traffic', 'transit_arrival', 'parking_availability', 'charging_availability',
   'government_service_search', 'agent_memory_get', 'agent_memory_save',
-  'wuhan_rag_search', 'wuhan_nearby_places', 'wuhan_traffic_restriction'
+  'wuhan_rag_search', 'wuhan_nearby_places', 'wuhan_traffic_restriction',
+  'wuhan_route_corridor_search', 'wuhan_isochrone_reachable', 'wuhan_live_city_pulse'
 ]
 
 export const clampText = (value, length = 80) => typeof value === 'string' ? value.trim().slice(0, length) : ''

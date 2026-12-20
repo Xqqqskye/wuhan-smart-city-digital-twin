@@ -25,6 +25,7 @@ import httpx
 
 from server.critic import audit_commute_constraints, evaluate_chat_grounding
 from server.rag import LocalHybridRAG, get_rag_engine
+from server.spatial import fetch_live_city_pulse, isochrone_reachable_search, route_corridor_search
 from server.state_graph import END, SQLiteCheckpointer, StateGraph
 from server.telemetry import trace_span
 
@@ -482,9 +483,9 @@ SUB_AGENTS: dict[str, dict[str, Any]] = {
         ],
         "prompt": (
             "你是武汉城市智能体统一状态图下的「空间探索与三维可视化专家」。\n"
-            "职责：不仅操控 3D 地图视角与图层，还依托系统预注入的「空间片区与走廊分析（spatialExplore）」做片区对比、沿线发现与口碑选点，并主动调用 highlight_places 将真实 RAG 点位批量高亮标点到 3D 地图上。\n"
+            "职责：不仅操控 3D 地图视角与图层，还依托系统预注入的「空间片区与走廊分析（spatialExplore）」、「沿真实路线缓冲区检索（routeCorridor）」和「真实路网等时圈可达性分析（isochroneReachable）」，主动调用 highlight_places 将真实点位批量高亮标点到 3D 地图上（系统会自动叠加真实路线走廊或等时圈多边形图层）。\n"
             "规则：\n"
-            "- 当用户探索某片区/周边有什么好玩的、免预约景点或口碑美食并希望在地图查看时，优先使用 spatialExplore 中的真实 gcj 坐标调用 highlight_places 批量标点，并在回复中结合片区、门票/人均与走廊关系清晰讲解。\n"
+            "- 当上下文提供 routeCorridor、isochroneReachable 或 spatialExplore 的真实 gcj 点位时，优先调用 highlight_places 批量标点，并在回复中清晰列出每个点位的距路线米数/真实路网耗时、片区与参考价位。\n"
             "- 仅在用户需要视角变化或查看设施时调用地图操作工具；不编造实时空余车位或充电枪在线状态。\n"
             "- 简洁纯中文分段回答，不使用 Markdown 粗体（**）或标题（#）。"
         ),
@@ -498,8 +499,9 @@ SUB_AGENTS: dict[str, dict[str, Any]] = {
         ],
         "prompt": (
             "你是武汉城市智能体统一状态图下的「武汉知识与城市情报专家」。\n"
-            "职责：融合本地 5 表时空混合 RAG（1,184 条真实武汉景点/餐厅/酒店、官方闭馆/预约/票价规则）、实时天气/空气/路况/限行、公开网络热点以及统一 SQLite 用户记忆，给出事实接地的回答。\n"
+            "职责：融合本地 5 表时空混合 RAG（1,184 条真实武汉景点/餐厅/酒店、官方闭馆/预约/票价规则）、实时动态城市脉搏 liveCityPulse（高德 5 条通道实时 TMC 拥堵与车速、高德实时天气、Open-Meteo 实时 AQI/降水概率、长江大桥限行）、公开网络热点以及统一 SQLite 用户记忆，给出事实接地的回答。\n"
             "规则：\n"
+            "- 当上下文已有 liveCityPulse 实时数据时，直接基于实测通道车速、拥堵级别、实时气温/AQI 与限行规则给结论，并注明数据来源（高德实时 TMC / 高德天气 / Open-Meteo）。\n"
             "- 回答景点门票、闭馆日、预约规则、口碑餐饮、片区玩法时，优先依据上下文预注入的 ragKnowledge 与 mentionedPlaces 事实作答，注明信息来自本地核验知识库，绝不编造与事实冲突的闭馆日或票价。\n"
             "- 询问最新新闻、热点、突发事件或政务通报时，必须调用 query_city_web，并在回答中保留 [1][2] 来源序号。\n"
             "- 仅当用户明确要求记住家、公司、常去地点或出行偏好时调用 update_memory。\n"
@@ -544,14 +546,15 @@ ROUTING_RULES: list[tuple[str, re.Pattern[str]]] = [
         re.compile(
             r"底图|卫星|暗夜|浅色|三维|3D|视角|天际线|俯视|总览|地球|定位到|飞到|"
             r"看看.{0,8}在哪|停车场图层|充电站图层|显示.{0,6}(?:停车场|充电站)|地图工具|绘图|"
-            r"标出来|标点|高亮|片区.{0,8}(?:对比|分布|推荐|探索)|沿线.{0,8}(?:景点|美食|餐厅)|"
+            r"标出来|标点|高亮|片区.{0,8}(?:对比|分布|推荐|探索)|沿线|沿途|顺路.{0,8}(?:景点|美食|餐厅|充电|停车)|"
+            r"\d{1,2}\s*分钟.{0,8}(?:可达|能到|以内|圈|去哪)|等时圈|可达圈|"
             r"地图上.{0,8}(?:标|看|显示)"
         ),
     ),
     (
         "city_intel_agent",
         re.compile(
-            r"天气|下雨|气温|空气|AQI|PM2\.5|限行|单双号|尾号|路况|拥堵|热点|新闻|舆情|正在发生|"
+            r"天气|下雨|气温|空气|AQI|PM2\.5|限行|单双号|尾号|路况|拥堵|堵不堵|城市脉搏|热点|新闻|舆情|正在发生|"
             r"政务|通报|微博|小红书|记住|我家|我公司|画像|我的偏好|实时到站|实时车位|"
             r"门票|票价|多少钱|预约|闭馆|开放时间|营业时间|休园|攻略|招牌菜|好吃|推荐.{0,6}(?:美食|餐厅|菜|景点)"
         ),
@@ -583,7 +586,19 @@ EMPTY_PROMISE_RE = re.compile(
 )
 
 SPATIAL_EXPLORE_RE = re.compile(
-    r"片区|武昌|东湖|汉口|江汉路|汉阳|光谷|黄鹤楼|周边|附近|沿线|免预约|对比|标出来|标点|高亮|推荐.{0,8}(?:景点|美食|餐厅|酒店|玩)"
+    r"片区|武昌|东湖|汉口|江汉路|汉阳|光谷|黄鹤楼|周边|附近|沿线|沿途|顺路|等时圈|可达圈|免预约|对比|标出来|标点|高亮|推荐.{0,8}(?:景点|美食|餐厅|酒店|玩)"
+)
+
+CORRIDOR_QUERY_RE = re.compile(
+    r"从\s*([\u4e00-\u9fa5A-Za-z0-9]{2,14}?)\s*(?:去|到|至|往)\s*([\u4e00-\u9fa5A-Za-z0-9]{2,14}?)(?:的)?\s*(?:沿线|沿途|顺路)"
+)
+
+ISOCHRONE_QUERY_RE = re.compile(
+    r"(?:从\s*)?([\u4e00-\u9fa5A-Za-z0-9]{2,14}?)\s*(?:出发)?[，,\s]*(?:坐|乘|开|骑|步行|驾车|公交|地铁|骑行|开车){0,4}\s*(\d{1,2})\s*分钟(?:以内|内)?(?:可达|能到|能去|去哪|圈|的)"
+)
+
+LIVE_PULSE_QUERY_RE = re.compile(
+    r"实时路况|城市脉搏|现在堵不堵|堵不堵|全城路况|跨江.{0,4}(?:堵|路况|拥堵)|现在.{0,4}(?:天气|空气|路况)"
 )
 
 
@@ -1133,15 +1148,81 @@ class UnifiedCitySupervisor:
                 )
 
             spatial_explore = None
-            if "map_agent" in sub_agents and SPATIAL_EXPLORE_RE.search(user_request):
-                cat = "food" if re.search(r"美食|餐厅|好吃|菜|饭|宵夜", user_request) else (
-                    "hotel" if re.search(r"酒店|住宿|宾馆", user_request) else (
-                        "attraction" if re.search(r"景点|景区|好玩|逛|博物馆|公园", user_request) else None
-                    )
+            route_corridor = None
+            isochrone_reachable = None
+            live_city_pulse = None
+
+            def _infer_cat(text: str) -> str | None:
+                if re.search(r"充电桩|充电站|充电", text):
+                    return "charging"
+                if re.search(r"停车场|停车位|停车", text):
+                    return "parking"
+                if re.search(r"美食|餐厅|好吃|菜|饭|宵夜", text):
+                    return "food"
+                if re.search(r"酒店|住宿|宾馆", text):
+                    return "hotel"
+                if re.search(r"景点|景区|好玩|逛|博物馆|公园", text):
+                    return "attraction"
+                return None
+
+            def _infer_mode(text: str, default_mode: str = "driving") -> str:
+                if re.search(r"步行|走路", text):
+                    return "walking"
+                if re.search(r"骑行|单车|自行车", text):
+                    return "bicycling"
+                if re.search(r"公交|地铁|轨道", text):
+                    return "transit"
+                if re.search(r"驾车|开车|自驾", text):
+                    return "driving"
+                return default_mode
+
+            price_match = re.search(r"(?:人均|预算|不超过|以内|以下)\s*(\d{2,4})", user_request)
+            max_price = float(price_match.group(1)) if price_match else None
+            res_free = bool(re.search(r"免预约|不用预约|无需预约", user_request))
+
+            # 4a. Route Corridor Buffer Search (real Amap road polyline + Haversine buffer)
+            cor_match = CORRIDOR_QUERY_RE.search(user_request)
+            if cor_match:
+                buf_match = re.search(r"(\d{3,4})\s*(?:米|m)", user_request, re.IGNORECASE)
+                buf_m = int(buf_match.group(1)) if buf_match else 800
+                route_corridor = await route_corridor_search(
+                    cor_match.group(1).strip(),
+                    cor_match.group(2).strip(),
+                    mode=_infer_mode(user_request, "driving"),
+                    category=_infer_cat(user_request),
+                    buffer_m=max(200, min(3000, buf_m)),
+                    max_price=max_price,
+                    reservation_free_only=res_free,
+                    limit=6,
+                    rag=self.rag,
+                    trace_id=trace_id,
                 )
-                price_match = re.search(r"(?:人均|预算|不超过|以内|以下)\s*(\d{2,4})", user_request)
-                max_price = float(price_match.group(1)) if price_match else None
-                res_free = bool(re.search(r"免预约|不用预约|无需预约", user_request))
+
+            # 4b. Real-Road Isochrone Reachability Analysis
+            iso_match = ISOCHRONE_QUERY_RE.search(user_request)
+            if iso_match and not route_corridor:
+                anchor_text = re.sub(r"^(?:请问|帮我查|查一下|看看|从)", "", iso_match.group(1)).strip()
+                max_mins = int(iso_match.group(2))
+                iso_cat = _infer_cat(user_request)
+                if iso_cat in {"charging", "parking"}:
+                    iso_cat = None
+                isochrone_reachable = await isochrone_reachable_search(
+                    anchor_text,
+                    max_minutes=max_mins,
+                    mode=_infer_mode(user_request, "transit"),
+                    category=iso_cat,
+                    max_price=max_price,
+                    reservation_free_only=res_free,
+                    limit=6,
+                    rag=self.rag,
+                    trace_id=trace_id,
+                )
+
+            # 4c. Zone Spatial Exploration fallback when not corridor/isochrone
+            if "map_agent" in sub_agents and not route_corridor and not isochrone_reachable and SPATIAL_EXPLORE_RE.search(user_request):
+                cat = _infer_cat(user_request)
+                if cat in {"charging", "parking"}:
+                    cat = None
                 spatial_explore = self.rag.explore_spatial_zone(
                     category=cat,
                     max_price=max_price,
@@ -1150,11 +1231,20 @@ class UnifiedCitySupervisor:
                     limit=6,
                 )
 
+            # 4d. Live Dynamic City Pulse (real Amap TMC 5 corridors + live weather + Open-Meteo AQI/rain)
+            if LIVE_PULSE_QUERY_RE.search(user_request) or (
+                "city_intel_agent" in sub_agents and re.search(r"路况|拥堵|天气|空气|AQI", user_request)
+            ):
+                live_city_pulse = await fetch_live_city_pulse(trace_id=trace_id)
+
             attrs["rag_hits"] = len(rag_hits)
             attrs["mentioned_places"] = len(mentioned_places)
             attrs["memories"] = len(recalled_memories)
             attrs["has_commute_audit"] = bool(commute_audit)
             attrs["has_spatial_explore"] = bool(spatial_explore)
+            attrs["has_route_corridor"] = bool(route_corridor and route_corridor.get("ok"))
+            attrs["has_isochrone"] = bool(isochrone_reachable and isochrone_reachable.get("ok"))
+            attrs["has_live_pulse"] = bool(live_city_pulse and live_city_pulse.get("realtime"))
 
         return {
             "userId": user_id,
@@ -1163,6 +1253,9 @@ class UnifiedCitySupervisor:
             "ragHits": rag_hits,
             "commuteAudit": commute_audit,
             "spatialExplore": spatial_explore,
+            "routeCorridor": route_corridor,
+            "isochroneReachable": isochrone_reachable,
+            "liveCityPulse": live_city_pulse,
         }
 
     def _build_specialist_messages(self, state: dict[str, Any]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
@@ -1222,6 +1315,51 @@ class UnifiedCitySupervisor:
                     f"{c['srcName']} <-> {c['dstName']} ({c['type']}: {c.get('note', '')})"
                     for c in (se.get("corridors") or [])[:4]
                 ],
+            }
+        if state.get("routeCorridor") and state["routeCorridor"].get("ok"):
+            rc = state["routeCorridor"]
+            platform_bundle["routeCorridor"] = {
+                "origin": rc["origin"]["name"],
+                "destination": rc["destination"]["name"],
+                "mode": rc["mode"],
+                "bufferM": rc["bufferM"],
+                "routeDistanceM": rc["routeDistanceM"],
+                "routeDurationMins": rc["routeDurationMins"],
+                "routeSource": rc["routeSource"],
+                "places": rc["places"][:6],
+            }
+        if state.get("isochroneReachable") and state["isochroneReachable"].get("ok"):
+            iso = state["isochroneReachable"]
+            platform_bundle["isochroneReachable"] = {
+                "anchor": iso["anchor"]["name"],
+                "mode": iso["mode"],
+                "maxMinutes": iso["maxMinutes"],
+                "routingSource": iso["routingSource"],
+                "places": iso["places"][:6],
+            }
+        if state.get("liveCityPulse"):
+            lp = state["liveCityPulse"]
+            platform_bundle["liveCityPulse"] = {
+                "fetchedAt": lp.get("fetchedAt"),
+                "realtime": lp.get("realtime"),
+                "traffic": {
+                    "source": (lp.get("traffic") or {}).get("source"),
+                    "cityAvgCongestionIndex": (lp.get("traffic") or {}).get("cityAvgCongestionIndex"),
+                    "cityAvgSpeedKmh": (lp.get("traffic") or {}).get("cityAvgSpeedKmh"),
+                    "corridors": [
+                        {
+                            "name": c.get("name"),
+                            "level": c.get("level"),
+                            "liveSpeedKmh": c.get("liveSpeedKmh"),
+                            "liveDurationMins": c.get("liveDurationMins"),
+                            "congestionIndex": c.get("congestionIndex"),
+                        }
+                        for c in ((lp.get("traffic") or {}).get("corridors") or [])
+                    ],
+                },
+                "weather": lp.get("weather"),
+                "airQuality": lp.get("airQuality"),
+                "restriction": lp.get("restriction"),
             }
 
         bj_str = _bj_now().strftime("%Y-%m-%d %H:%M:%S (周" + "一二三四五六日"[_bj_now().weekday()] + ")")
@@ -1348,7 +1486,19 @@ class UnifiedCitySupervisor:
                         actions=agent_resp.get("actions"),
                     )
 
-            # 4. If agent emitted update_memory, persist directly into unified SQLite memory too
+            # 4. Deterministic geometry enrichment: attach real Amap corridor polyline / isochrone polygon
+            #    onto `highlight_places` so Mapbox 3D renders exact verified road geometry (zero LLM coordinate hallucination)
+            rc = state.get("routeCorridor")
+            iso = state.get("isochroneReachable")
+            for action in agent_resp.get("actions") or []:
+                if action.get("type") == "highlight_places":
+                    if rc and rc.get("ok") and rc.get("corridorCoords"):
+                        action["args"]["corridorCoords"] = rc["corridorCoords"]
+                    if iso and iso.get("ok") and iso.get("isochronePolygon"):
+                        action["args"]["isochronePolygon"] = iso["isochronePolygon"]
+                        action["args"]["anchor"] = iso.get("anchor")
+
+            # 5. If agent emitted update_memory, persist directly into unified SQLite memory too
             user_id = state.get("userId") or "default"
             for action in agent_resp.get("actions") or []:
                 if action.get("type") == "update_memory":
@@ -1461,6 +1611,29 @@ class UnifiedCitySupervisor:
                     if final_state.get("spatialExplore")
                     else None
                 ),
+                "routeCorridor": (
+                    {
+                        "origin": final_state["routeCorridor"]["origin"]["name"],
+                        "destination": final_state["routeCorridor"]["destination"]["name"],
+                        "bufferM": final_state["routeCorridor"]["bufferM"],
+                        "routeSource": final_state["routeCorridor"]["routeSource"],
+                        "count": final_state["routeCorridor"]["count"],
+                    }
+                    if final_state.get("routeCorridor") and final_state["routeCorridor"].get("ok")
+                    else None
+                ),
+                "isochroneReachable": (
+                    {
+                        "anchor": final_state["isochroneReachable"]["anchor"]["name"],
+                        "mode": final_state["isochroneReachable"]["mode"],
+                        "maxMinutes": final_state["isochroneReachable"]["maxMinutes"],
+                        "routingSource": final_state["isochroneReachable"]["routingSource"],
+                        "count": final_state["isochroneReachable"]["count"],
+                    }
+                    if final_state.get("isochroneReachable") and final_state["isochroneReachable"].get("ok")
+                    else None
+                ),
+                "liveCityPulse": final_state.get("liveCityPulse"),
                 "graph": {
                     "threadId": run_result.thread_id,
                     "checkpointId": run_result.checkpoint_id,

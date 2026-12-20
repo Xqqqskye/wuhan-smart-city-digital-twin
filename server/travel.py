@@ -3002,3 +3002,66 @@ async def unified_commute_audit(body: CommuteAuditRequest):
     mentioned = get_rag_engine().extract_mentioned_places(body.query, city=body.city, limit=6)
     audit = audit_commute_constraints(body.query, mentioned, mode=body.mode)
     return {"query": body.query, "mentionedPlaces": mentioned, "audit": audit}
+
+
+from server.spatial import fetch_live_city_pulse, isochrone_reachable_search, route_corridor_search
+
+
+class RouteCorridorRequest(BaseModel):
+    origin: str = Field(min_length=1, max_length=80)
+    destination: str = Field(min_length=1, max_length=80)
+    mode: Literal["driving", "transit", "walking", "bicycling"] = "driving"
+    category: Literal["attraction", "food", "hotel", "charging", "parking"] | None = None
+    bufferM: int = Field(default=800, ge=150, le=3000)
+    maxPrice: float | None = Field(default=None, ge=0, le=50000)
+    reservationFreeOnly: bool = False
+    limit: int = Field(default=8, ge=1, le=20)
+
+
+class IsochroneRequest(BaseModel):
+    anchor: str = Field(min_length=1, max_length=80)
+    maxMinutes: int = Field(default=30, ge=5, le=90)
+    mode: Literal["transit", "driving", "walking", "bicycling"] = "transit"
+    category: Literal["attraction", "food", "hotel"] | None = None
+    maxPrice: float | None = Field(default=None, ge=0, le=50000)
+    reservationFreeOnly: bool = False
+    limit: int = Field(default=8, ge=1, le=20)
+
+
+@app.post("/api/agent/spatial/corridor")
+async def unified_spatial_corridor(body: RouteCorridorRequest):
+    async with get_http_client() as client:
+        return await route_corridor_search(
+            body.origin,
+            body.destination,
+            mode=body.mode,
+            category=body.category,
+            buffer_m=body.bufferM,
+            max_price=body.maxPrice,
+            reservation_free_only=body.reservationFreeOnly,
+            limit=body.limit,
+            rag=get_rag_engine(),
+            client=client,
+        )
+
+
+@app.post("/api/agent/spatial/isochrone")
+async def unified_spatial_isochrone(body: IsochroneRequest):
+    async with get_http_client() as client:
+        return await isochrone_reachable_search(
+            body.anchor,
+            max_minutes=body.maxMinutes,
+            mode=body.mode,
+            category=body.category,
+            max_price=body.maxPrice,
+            reservation_free_only=body.reservationFreeOnly,
+            limit=body.limit,
+            rag=get_rag_engine(),
+            client=client,
+        )
+
+
+@app.get("/api/agent/city/pulse")
+async def unified_city_pulse(refresh: bool = Query(default=False)):
+    async with get_http_client() as client:
+        return await fetch_live_city_pulse(force_refresh=refresh, client=client)
