@@ -1210,6 +1210,218 @@ class LocalHybridRAG:
         count = self._negative_feedback_counts.get(_normalize_name(name), 0)
         return min(count * 350, 1400)
 
+    def extract_mentioned_places(
+        self,
+        text: str,
+        *,
+        city: str = "武汉市",
+        limit: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Deterministically detect Wuhan places mentioned in free text for cross-agent grounding."""
+        self.ensure_loaded_sync()
+        raw = (text or "").strip()
+        if not raw:
+            return []
+        norm_text = _normalize_name(raw)
+        if not norm_text:
+            return []
+        city_key = (city or "武汉市").removesuffix("市")
+        matches: list[tuple[int, int, dict[str, Any]]] = []
+        seen_ids: set[str] = set()
+        for entry in self._places_by_city.get(city_key, []):
+            if entry["id"] in seen_ids:
+                continue
+            best_len = 0
+            for alias in entry["normAliases"]:
+                if len(alias) >= 3 and alias in norm_text:
+                    best_len = max(best_len, len(alias))
+            if best_len:
+                seen_ids.add(entry["id"])
+                tier_rank = 2 if entry["sourceTier"] == "official" else (1 if entry["category"] == "attraction" else 0)
+                matches.append((best_len, tier_rank, entry))
+        matches.sort(key=lambda item: (-item[0], -item[1]))
+        return [
+            {
+                "id": e["id"],
+                "name": e["canonicalName"],
+                "category": e["category"],
+                "zone": e["zone"],
+                "zoneLabel": e["zoneLabel"],
+                "isSuburb": e["isSuburb"],
+                "gcj": [e["lng"], e["lat"]] if e["lng"] is not None and e["lat"] is not None else None,
+                "ticketPrice": e["ticketPrice"],
+                "closedWeekdays": e["closedWeekdays"],
+                "reservationPolicy": e["reservationPolicy"],
+                "openHours": e["openHours"],
+                "signatureItems": e["signatureItems"],
+                "sourceTier": e["sourceTier"],
+                "sourceUrl": e["sourceUrl"],
+                "summary": e["summary"],
+            }
+            for _, _, e in matches[:limit]
+        ]
+
+    def explore_spatial_zone(
+        self,
+        *,
+        zone: str | None = None,
+        category: str | None = None,
+        max_price: float | None = None,
+        reservation_free_only: bool = False,
+        query: str = "",
+        city: str = "武汉市",
+        limit: int = 8,
+    ) -> dict[str, Any]:
+        """Spatial zone & corridor exploration over `places_fact` + `place_relations` for Map Agent."""
+        self.ensure_loaded_sync()
+        city_key = (city or "武汉市").removesuffix("市")
+        q_lower = (query or "").strip().lower()
+        zone_map = {
+            "武昌": "wuchang_core",
+            "黄鹤楼": "wuchang_core",
+            "户部巷": "wuchang_core",
+            "东湖": "east_lake",
+            "武大": "east_lake",
+            "武汉大学": "east_lake",
+            "省博": "east_lake",
+            "汉口": "hankou_river",
+            "江汉路": "hankou_river",
+            "黎黄陂路": "hankou_river",
+            "古德寺": "hankou_river",
+            "汉阳": "hanyang_guishan",
+            "归元寺": "hanyang_guishan",
+            "晴川阁": "hanyang_guishan",
+            "光谷": "optics_valley",
+            "远郊": "suburb",
+            "木兰": "suburb",
+        }
+        resolved_zone = zone
+        if not resolved_zone and q_lower:
+            for kw, zcode in zone_map.items():
+                if kw in q_lower:
+                    resolved_zone = zcode
+                    break
+
+        rows = []
+        for e in self._places_by_city.get(city_key, []):
+            if e["lng"] is None or e["lat"] is None:
+                continue
+            if resolved_zone and e["zone"] != resolved_zone:
+                continue
+            if category and e["category"] != category:
+                continue
+            if e["category"] == "food" and e["diningTier"] == "non_meal":
+                continue
+            if reservation_free_only and e["reservationPolicy"] == "required_ahead":
+                continue
+            if max_price is not None and e["ticketPrice"] is not None and e["ticketPrice"] > max_price:
+                continue
+            if q_lower and not resolved_zone:
+                hay = f"{e['canonicalName']} {e['zoneLabel']} {e['subType']} {e['signatureItems']} {e['summary']}".lower()
+                if q_lower not in hay:
+                    continue
+            score = (
+                (3 if e["sourceTier"] == "official" else 1)
+                + (2 if e["diningTier"] == "recommended" else 0)
+                + (1 if e["category"] == "attraction" else 0)
+            )
+            rows.append((score, e))
+        rows.sort(key=lambda item: (-item[0], item[1]["ticketPrice"] if item[1]["ticketPrice"] is not None else 9999))
+        selected = [e for _, e in rows[:limit]]
+
+        # Gather spatial corridor relations connecting selected places
+        selected_ids = {e["id"] for e in selected}
+        corridors: list[dict[str, Any]] = []
+        seen_rel: set[tuple[str, str, str]] = set()
+        for e in selected[:5]:
+            for rel in self.get_place_relations(e["id"]):
+                key = (rel["srcId"], rel["dstId"], rel["type"])
+                if key in seen_rel:
+                    continue
+                if rel["srcId"] in selected_ids or rel["dstId"] in selected_ids:
+                    seen_rel.add(key)
+                    corridors.append(rel)
+
+        # Zone summary counts
+        zone_counts: dict[str, dict[str, Any]] = {}
+        for e in self._places_by_city.get(city_key, []):
+            z = e["zone"] or "other"
+            bucket = zone_counts.setdefault(z, {"zone": z, "label": e["zoneLabel"] or z, "attractions": 0, "foods": 0, "hotels": 0})
+            if e["category"] == "attraction":
+                bucket["attractions"] += 1
+            elif e["category"] == "food" and e["diningTier"] != "non_meal":
+                bucket["foods"] += 1
+            elif e["category"] == "hotel":
+                bucket["hotels"] += 1
+
+        return {
+            "zone": resolved_zone,
+            "count": len(selected),
+            "places": [
+                {
+                    "id": e["id"],
+                    "name": e["canonicalName"],
+                    "category": e["category"],
+                    "zone": e["zone"],
+                    "zoneLabel": e["zoneLabel"],
+                    "gcj": [e["lng"], e["lat"]],
+                    "price": e["ticketPrice"],
+                    "reservationPolicy": e["reservationPolicy"],
+                    "closedWeekdays": e["closedWeekdays"],
+                    "openHours": e["openHours"],
+                    "signatureItems": e["signatureItems"],
+                    "sourceTier": e["sourceTier"],
+                    "summary": e["summary"],
+                }
+                for e in selected
+            ],
+            "corridors": corridors[:6],
+            "zoneOverview": list(zone_counts.values()),
+        }
+
+    def sync_profile_memory(
+        self,
+        profile: dict[str, Any],
+        *,
+        user_id: str = "default",
+        city: str = "武汉市",
+    ) -> list[dict[str, Any]]:
+        """Unify frontend profile settings (home/work/mode/places) into SQLite `user_memory_items`."""
+        self.ensure_loaded_sync()
+        if not isinstance(profile, dict):
+            return []
+        entries: list[tuple[str, str]] = []
+        home = str(profile.get("home") or "").strip()
+        work = str(profile.get("work") or "").strip()
+        mode = str(profile.get("preferredMode") or "").strip()
+        if home:
+            entries.append(("profile:home", f"用户家庭住址：{home}"))
+        if work:
+            entries.append(("profile:work", f"用户公司/学校地址：{work}"))
+        if mode:
+            mode_label = {"driving": "驾车", "transit": "公交地铁", "walking": "步行", "bicycling": "骑行"}.get(mode, mode)
+            entries.append(("profile:mode", f"用户日常偏好出行方式：{mode_label}"))
+        for idx, place in enumerate((profile.get("frequentPlaces") or [])[:6]):
+            if isinstance(place, dict) and place.get("name") and place.get("address"):
+                entries.append((f"profile:place:{idx}", f"用户常去地点「{place['name']}」：{place['address']}"))
+
+        saved: list[dict[str, Any]] = []
+        now = _utc_now()
+        with self._lock:
+            for key_tag, content in entries:
+                mem_id = f"prof-{_stable_id('u', user_id, key_tag)}"
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO user_memory_items
+                    (id, user_id, city, kind, content, embedding, embedding_model, created_at)
+                    VALUES (?, ?, ?, 'preference', ?, NULL, NULL, ?)
+                    """,
+                    (mem_id, user_id[:64], city[:40], content[:300], now),
+                )
+                saved.append({"id": mem_id, "kind": "preference", "content": content, "createdAt": now})
+            self._conn.commit()
+        return saved
+
     # --- Episodic User Memory (Table 4) ---
 
     async def add_user_memory(

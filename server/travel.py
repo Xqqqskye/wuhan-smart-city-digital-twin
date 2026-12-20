@@ -2858,3 +2858,147 @@ async def rag_feedback(body: RagFeedbackRequest):
         body.poiName, body.action, poi_id=body.poiId, city=body.city, user_id=body.userId, payload=body.payload
     )
     return {"ok": True, "feedback": rec}
+
+
+# ---------------------------------------------------------------------------
+# Unified Single-Runtime Python Supervisor StateGraph Endpoints (Option B)
+# ---------------------------------------------------------------------------
+
+from fastapi import Request as FastAPIRequest
+from fastapi.responses import JSONResponse
+from server.supervisor_graph import (
+    SUB_AGENTS as SUPERVISOR_SUB_AGENTS,
+    get_supervisor,
+    get_supervisor_checkpointer,
+    stream_supervisor_sse,
+)
+from server.critic import audit_commute_constraints
+
+
+class SpatialExploreRequest(BaseModel):
+    zone: str | None = Field(default=None, max_length=40)
+    category: Literal["attraction", "food", "hotel"] | None = None
+    maxPrice: float | None = Field(default=None, ge=0, le=50000)
+    reservationFreeOnly: bool = False
+    query: str = Field(default="", max_length=160)
+    city: str = Field(default="武汉市", max_length=40)
+    limit: int = Field(default=8, ge=1, le=20)
+
+
+class CommuteAuditRequest(BaseModel):
+    query: str = Field(default="", max_length=240)
+    mode: Literal["auto", "driving", "transit", "walking", "bicycling"] = "auto"
+    city: str = Field(default="武汉市", max_length=40)
+
+
+class UnifiedMemorySyncRequest(BaseModel):
+    userId: str = Field(default="default", max_length=64)
+    city: str = Field(default="武汉市", max_length=40)
+    profile: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.get("/api/agent/status")
+@app.get("/api/qwen/status")
+async def unified_agent_status():
+    api_key = (os.getenv("DASHSCOPE_API_KEY") or os.getenv("QWEN_API_KEY") or "").strip()
+    model = (os.getenv("QWEN_MODEL") or "qwen-plus").strip()
+    router_model = (os.getenv("QWEN_ROUTER_MODEL") or model).strip()
+    search_model = (os.getenv("QWEN_SEARCH_MODEL") or "qwen-plus").strip()
+    city_search_enabled = os.getenv("QWEN_CITY_SEARCH_ENABLED", "true").lower() != "false"
+    return {
+        "configured": bool(api_key),
+        "runtime": "python_supervisor_stategraph",
+        "model": model,
+        "routerModel": router_model,
+        "citySearchEnabled": bool(api_key and city_search_enabled),
+        "searchModel": search_model,
+        "streaming": True,
+        "specialists": [
+            {"id": aid, "label": spec["label"], "toolCount": len(spec["tools"])}
+            for aid, spec in SUPERVISOR_SUB_AGENTS.items()
+        ],
+        "rag": get_rag_engine().status(),
+    }
+
+
+@app.post("/api/agent/chat")
+@app.post("/api/qwen")
+async def unified_agent_chat(request: FastAPIRequest):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "请求格式无效")
+    result = await get_supervisor().run_turn(body, stream=False)
+    if result.get("status") != 200:
+        return JSONResponse(status_code=result.get("status", 502), content={"error": result.get("error", "助手暂不可用")})
+    return result["payload"]
+
+
+@app.post("/api/agent/chat/stream")
+@app.post("/api/qwen/stream")
+async def unified_agent_chat_stream(request: FastAPIRequest):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "请求格式无效")
+    return StreamingResponse(
+        stream_supervisor_sse(body, get_supervisor()),
+        media_type="text/event-stream; charset=utf-8",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/agent/traces")
+async def unified_agent_traces(limit: int = Query(default=60, ge=1, le=200), prefix: str | None = Query(default=None)):
+    return recent_traces(limit=limit, name_prefix=prefix)
+
+
+@app.get("/api/agent/threads")
+async def unified_agent_threads(limit: int = Query(default=20, ge=1, le=50)):
+    records = get_supervisor_checkpointer().list_threads(limit=limit)
+    return {"threads": [r.summary() for r in records]}
+
+
+@app.get("/api/agent/threads/{thread_id}/history")
+async def unified_agent_thread_history(thread_id: str, limit: int = Query(default=20, ge=1, le=50)):
+    records = get_supervisor_checkpointer().list_history(thread_id, limit=limit)
+    if not records:
+        raise HTTPException(404, "未找到该会话检查点")
+    return {"threadId": thread_id, "checkpoints": [r.summary() for r in records]}
+
+
+@app.post("/api/agent/memory/sync")
+async def unified_memory_sync(body: UnifiedMemorySyncRequest):
+    saved = get_rag_engine().sync_profile_memory(body.profile, user_id=body.userId, city=body.city)
+    return {"ok": True, "userId": body.userId, "syncedCount": len(saved), "items": saved}
+
+
+@app.get("/api/agent/memory")
+async def unified_memory_get(
+    query: str = Query(default="", max_length=200),
+    userId: str = Query(default="default", max_length=64),
+    city: str = Query(default="武汉市", max_length=40),
+    topK: int = Query(default=8, ge=1, le=20),
+):
+    items = await get_rag_engine().recall_user_memories(query, user_id=userId, city=city, top_k=topK)
+    return {"userId": userId, "city": city, "memories": items}
+
+
+@app.post("/api/agent/spatial/explore")
+async def unified_spatial_explore(body: SpatialExploreRequest):
+    return get_rag_engine().explore_spatial_zone(
+        zone=body.zone,
+        category=body.category,
+        max_price=body.maxPrice,
+        reservation_free_only=body.reservationFreeOnly,
+        query=body.query,
+        city=body.city,
+        limit=body.limit,
+    )
+
+
+@app.post("/api/agent/commute/audit")
+async def unified_commute_audit(body: CommuteAuditRequest):
+    mentioned = get_rag_engine().extract_mentioned_places(body.query, city=body.city, limit=6)
+    audit = audit_commute_constraints(body.query, mentioned, mode=body.mode)
+    return {"query": body.query, "mentionedPlaces": mentioned, "audit": audit}

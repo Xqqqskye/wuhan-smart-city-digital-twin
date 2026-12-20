@@ -318,3 +318,148 @@ def metacognitive_review(
         "groundingScore": grounding.get("groundingScore"),
         "strategyAdvice": advice,
     }
+
+
+# ---------------------------------------------------------------------------
+# Shared Multi-Agent Critic & Constraint Verifiers (Commute / Map / CityIntel)
+# ---------------------------------------------------------------------------
+
+_WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+
+def audit_commute_constraints(
+    query: str,
+    mentioned_places: list[dict[str, Any]],
+    *,
+    mode: str = "auto",
+    target_date=None,
+) -> dict[str, Any]:
+    """Deterministic multi-constraint commute auditor shared by `commute_specialist`.
+
+    Cross-checks Wuhan Yangtze River / Jianghan Bridge odd-even restrictions,
+    destination closed weekdays, advance reservation requirements, and cross-river risk.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    bj_now = target_date or (datetime.now(timezone.utc) + timedelta(hours=8)).date()
+    weekday = bj_now.weekday()  # 0=Mon..6=Sun
+    is_weekend = weekday >= 5
+    if is_weekend:
+        restriction_rule = "今日周末，长江大桥与江汉桥不限行"
+        restricted = False
+    else:
+        odd_even = "仅双号通行" if bj_now.day % 2 == 0 else "仅单号通行"
+        restriction_rule = f"今日（{bj_now.month}月{bj_now.day}日 {_WEEKDAY_LABELS[weekday]}）07:00-22:00 长江大桥、江汉桥{odd_even}"
+        restricted = True
+
+    warnings: list[dict[str, Any]] = []
+    zones = {p.get("zone") for p in mentioned_places if p.get("zone")}
+    q = query or ""
+    east_bank = bool({"wuchang_core", "east_lake", "optics_valley"} & zones) or any(
+        kw in q for kw in ("武昌", "东湖", "光谷", "黄鹤楼", "省博", "湖北省博物馆", "武大", "武汉大学", "楚河汉街", "户部巷", "徐东", "南湖", "武汉站")
+    )
+    west_bank = bool({"hankou_river", "hanyang_guishan"} & zones) or any(
+        kw in q for kw in ("汉口", "江汉路", "汉阳", "古德寺", "黎黄陂路", "归元寺", "晴川阁", "武汉天地", "汉口江滩", "汉口站", "王家湾")
+    )
+    cross_river = east_bank and west_bank
+
+    if restricted and (mode == "driving" or cross_river or any(kw in (query or "") for kw in ("开车", "驾车", "打车", "长江大桥", "江汉桥"))):
+        warnings.append({
+            "kind": "traffic_restriction",
+            "severity": "warning",
+            "message": f"{restriction_rule}；若驾车跨江请核对车牌尾号或优先改乘地铁/避开限行桥面。",
+        })
+
+    for p in mentioned_places:
+        closed = p.get("closedWeekdays") or []
+        if weekday in closed:
+            warnings.append({
+                "kind": "destination_closed",
+                "severity": "blocking",
+                "place": p["name"],
+                "message": f"注意：{p['name']}今日（{_WEEKDAY_LABELS[weekday]}）闭馆/休园（常规闭馆日：{'、'.join(_WEEKDAY_LABELS[d] for d in closed if 0 <= d <= 6)}），出发前请确认是否改期或更换目的地。",
+            })
+        if p.get("reservationPolicy") == "required_ahead":
+            warnings.append({
+                "kind": "reservation_required",
+                "severity": "warning",
+                "place": p["name"],
+                "message": f"{p['name']}需提前实名预约入场（{p.get('openHours') or '请留意放票与开放时段'}）。",
+            })
+
+    return {
+        "date": bj_now.isoformat(),
+        "weekday": _WEEKDAY_LABELS[weekday],
+        "restrictionRule": restriction_rule,
+        "crossRiver": cross_river,
+        "warnings": warnings,
+        "blockingCount": sum(1 for w in warnings if w["severity"] == "blocking"),
+    }
+
+
+def evaluate_chat_grounding(
+    reply_text: str,
+    *,
+    sub_agents: list[str],
+    rag_hits: list[dict[str, Any]] | None = None,
+    mentioned_places: list[dict[str, Any]] | None = None,
+    tool_results: list[dict[str, Any]] | None = None,
+    commute_audit: dict[str, Any] | None = None,
+    actions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Universal Grounding & Quality Critic shared across ALL 4 specialist agents."""
+    text = (reply_text or "").strip()
+    rag_hits = rag_hits or []
+    mentioned_places = mentioned_places or []
+    tool_results = tool_results or []
+    actions = actions or []
+
+    checks: list[dict[str, Any]] = []
+    penalties = 0.0
+
+    # 1. Check whether official RAG facts were respected (e.g. closed-day / reservation / no-fabrication)
+    if commute_audit and commute_audit.get("blockingCount", 0) > 0 and not actions:
+        for w in commute_audit.get("warnings", []):
+            if w["severity"] == "blocking" and w.get("place") and "闭馆" not in text and "休园" not in text and "不开" not in text:
+                penalties += 25.0
+                checks.append({
+                    "dimension": "constraint_coverage",
+                    "passed": False,
+                    "message": f"回复未提醒目的地「{w['place']}」今日闭馆风险。",
+                })
+
+    # 2. Check toll/cost conflation guardrail for commute responses
+    if "commute_agent" in sub_agents and "过路费" in text and "总费用" in text and "不含油费" not in text:
+        penalties += 10.0
+        checks.append({
+            "dimension": "cost_accuracy",
+            "passed": False,
+            "message": "提及过路费时需区分过路费与驾车总费用。",
+        })
+
+    # 3. Check evidence provenance (RAG hits or real tool results backing the answer)
+    evidence_count = len(rag_hits) + len(mentioned_places) + sum(1 for tr in tool_results if tr.get("ok"))
+    has_grounding_source = evidence_count > 0 or bool(actions)
+    if not has_grounding_source and len(text) > 120:
+        penalties += 15.0
+        checks.append({
+            "dimension": "provenance",
+            "passed": False,
+            "message": "长回复缺少本地 RAG 或实时工具结果锚定。",
+        })
+    else:
+        checks.append({
+            "dimension": "provenance",
+            "passed": True,
+            "message": f"已锚定 {len(rag_hits)} 条 RAG 证据、{len(mentioned_places)} 个实体事实、{len(tool_results)} 条工具结果。",
+        })
+
+    score = round(max(0.0, min(100.0, 100.0 - penalties)), 1)
+    return {
+        "groundingScore": score,
+        "passed": score >= 75.0,
+        "ragHitsCount": len(rag_hits),
+        "mentionedPlacesCount": len(mentioned_places),
+        "toolResultsCount": len(tool_results),
+        "checks": checks,
+    }

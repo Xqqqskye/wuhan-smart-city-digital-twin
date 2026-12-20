@@ -6,8 +6,12 @@ import { createCityGateway } from './server/cityGateway.mjs'
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const proxy = { '/api/travel': env.TRAVEL_API_URL || 'http://127.0.0.1:8002' }
-  const gateway = createCityGateway(env)
+  const backendUrl = env.TRAVEL_API_URL || 'http://127.0.0.1:8002'
+  const proxy = {
+    '/api/travel': backendUrl,
+    '/api/agent': backendUrl
+  }
+  const gateway = createCityGateway({ ...env, UNIFIED_AGENT_URL: backendUrl })
   return {
     plugins: [vue(), gateway.vitePlugin()],
     server: { proxy },

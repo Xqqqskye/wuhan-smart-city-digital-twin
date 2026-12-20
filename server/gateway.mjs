@@ -1,7 +1,9 @@
 /**
- * Standalone Production Gateway Server (`pnpm start`).
- * Serves the built Vue SPA (`dist/`), mounts `/api/qwen*`, `/api/city-connectors*`,
- * `/api/amap*`, `/api/metrics`, and reverse-proxies `/api/travel*` (including SSE) to FastAPI.
+ * Thin Edge Gateway Server (`pnpm start`).
+ * Serves the built Vue SPA (`dist/`), enforces Origin/IP rate-limit/quota guardrails,
+ * proxies `/api/travel*`, `/api/agent*`, and unified `/api/qwen` chat/stream/status
+ * to the single Python Supervisor StateGraph Runtime (`:8002`), and handles `/api/amap*`
+ * key isolation + `/api/city-connectors*` MCP bridge + `/api/qwen/search`.
  */
 
 import fs from 'node:fs'
@@ -88,11 +90,13 @@ function serveStatic(req, res) {
   fs.createReadStream(filePath).pipe(res)
 }
 
-const gateway = createCityGateway(env)
+const gateway = createCityGateway({ ...env, UNIFIED_AGENT_URL: TRAVEL_API_URL })
 
 const server = http.createServer((req, res) => {
   const pathname = new URL(req.url, 'http://localhost').pathname
-  if (pathname.startsWith('/api/travel')) return proxyToTravel(req, res)
+  if (pathname.startsWith('/api/travel') || pathname.startsWith('/api/agent')) {
+    return proxyToTravel(req, res)
+  }
 
   let index = 0
   const next = () => {

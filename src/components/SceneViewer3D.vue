@@ -417,6 +417,48 @@ async function setTrafficLayers({ districts, realtime } = {}) {
   return { message: notes.join('，') || '交通图层状态未变化', data: ctrl.getState() };
 }
 
+async function highlightPlacesOnMap(args = {}) {
+  const rawPlaces = Array.isArray(args.places) ? args.places : [];
+  const places = rawPlaces
+    .map(p => ({
+      name: String(p?.name || '').trim(),
+      lng: Number(p?.lng),
+      lat: Number(p?.lat),
+      category: p?.category || 'other',
+      summary: String(p?.summary || '').trim()
+    }))
+    .filter(p => p.name && Number.isFinite(p.lng) && Number.isFinite(p.lat))
+    .slice(0, 8);
+  if (!places.length || !map.value) throw new Error('没有可标点的有效空间坐标');
+  ensureCityMode();
+  markers.splice(0).forEach(marker => marker.remove());
+  markerRef.value?.clearAllMarkers?.();
+
+  const catColors = { attraction: '#168ca9', food: '#d97706', hotel: '#6366f1', other: '#0f766e' };
+  const bounds = new mapboxgl.LngLatBounds();
+  places.forEach((place, idx) => {
+    const el = document.createElement('div');
+    el.style.cssText = `width:26px;height:26px;border-radius:50%;background:${catColors[place.category] || '#168ca9'};color:#fff;font:700 12px/26px Arial,sans-serif;text-align:center;border:2px solid #fff;box-shadow:0 4px 12px rgba(15,40,60,.35);cursor:pointer;`;
+    el.textContent = String(idx + 1);
+    const popupHtml = `<div style="font-size:12px;line-height:1.5;max-width:210px"><strong>${idx + 1}. ${place.name}</strong>${place.summary ? `<div style="color:#4b6872;margin-top:3px">${place.summary}</div>` : ''}</div>`;
+    const popup = new mapboxgl.Popup({ offset: 18, closeButton: false }).setHTML(popupHtml);
+    const marker = new mapboxgl.Marker({ element: el }).setLngLat([place.lng, place.lat]).setPopup(popup).addTo(map.value);
+    markers.push(marker);
+    bounds.extend([place.lng, place.lat]);
+  });
+
+  if (places.length === 1) {
+    map.value.flyTo({ center: [places[0].lng, places[0].lat], zoom: 15.2, duration: 800 });
+  } else {
+    map.value.fitBounds(bounds, { padding: { top: 90, bottom: 90, left: 100, right: 390 }, maxZoom: 14.8, duration: 900 });
+  }
+  const title = String(args.title || '空间检索点位').trim();
+  return {
+    message: `已在地图高亮标出 ${places.length} 个点位（${title}）`,
+    data: { title, count: places.length, places: places.map(p => p.name) }
+  };
+}
+
 async function executeAgentAction(action) {
   const args = action?.args || {};
   switch (action?.type) {
@@ -428,6 +470,8 @@ async function executeAgentAction(action) {
       return { message: '已返回地球视图' };
     case 'fly_to':
       return focusPlace(args.query);
+    case 'highlight_places':
+      return highlightPlacesOnMap(args);
     case 'search_place':
       return searchPlacesForAgent(args.query, args.near);
     case 'set_view': {

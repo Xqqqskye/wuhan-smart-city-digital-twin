@@ -59,6 +59,45 @@ function writeSse(res, event, data) {
 export function createCityGateway(env = {}) {
   const security = createSecurityGuard(env)
   const metrics = createAgentMetrics()
+  const unifiedAgentUrl = env.UNIFIED_AGENT_PROXY === 'false'
+    ? ''
+    : String(env.UNIFIED_AGENT_URL || '').trim().replace(/\/$/, '')
+
+  async function proxyToUnifiedAgent(req, res, pathname, body = null) {
+    const targetUrl = `${unifiedAgentUrl}${pathname}`
+    const isStream = pathname.endsWith('/stream')
+    const upstream = await fetchWithTimeout(targetUrl, {
+      method: req.method,
+      headers: {
+        ...(req.method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
+        Accept: isStream ? 'text/event-stream' : 'application/json'
+      },
+      ...(req.method !== 'GET' && body !== null ? { body: JSON.stringify(body) } : {})
+    }, isStream ? 40000 : 30000)
+
+    if (isStream && upstream.ok && upstream.body) {
+      res.statusCode = 200
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+      res.setHeader('Cache-Control', 'no-cache, no-transform')
+      res.setHeader('Connection', 'keep-alive')
+      const reader = upstream.body.getReader()
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        if (!res.writableEnded && !res.destroyed) res.write(Buffer.from(value))
+      }
+      if (!res.writableEnded && !res.destroyed) res.end()
+      return true
+    }
+
+    const raw = await upstream.text()
+    if (!res.writableEnded && !res.destroyed) {
+      res.statusCode = upstream.status || 502
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json; charset=utf-8')
+      res.end(raw)
+    }
+    return true
+  }
 
   const apiKey = env.DASHSCOPE_API_KEY || env.QWEN_API_KEY || ''
   const apiBase = (env.QWEN_API_BASE || 'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/$/, '')
@@ -355,8 +394,18 @@ export function createCityGateway(env = {}) {
     if (!pathname.startsWith('/api/qwen')) return next()
 
     if (req.method === 'GET' && pathname === '/api/qwen/status') {
+      if (unifiedAgentUrl) {
+        try {
+          const upstream = await fetchWithTimeout(`${unifiedAgentUrl}/api/agent/status`, { method: 'GET' }, 5000)
+          if (upstream.ok) {
+            const data = await upstream.json()
+            return sendJson(res, 200, { ...data, security: security.snapshot() })
+          }
+        } catch { /* fallback to local status below */ }
+      }
       return sendJson(res, 200, {
         configured: Boolean(apiKey),
+        runtime: unifiedAgentUrl ? 'python_supervisor_stategraph' : 'node_gateway',
         model,
         routerModel,
         citySearchEnabled: Boolean(apiKey && citySearchEnabled),
@@ -404,6 +453,21 @@ export function createCityGateway(env = {}) {
     const isStream = pathname === '/api/qwen/stream'
     try {
       const body = await readJson(req)
+      if (unifiedAgentUrl) {
+        const startedAt = Date.now()
+        const targetPath = isStream ? '/api/agent/chat/stream' : '/api/agent/chat'
+        await proxyToUnifiedAgent(req, res, targetPath, body)
+        metrics.recordCall({
+          stream: isStream,
+          routeSource: 'python_supervisor',
+          subAgents: ['unified_supervisor'],
+          mode: 'proxied',
+          retried: false,
+          latencyMs: Date.now() - startedAt,
+          usage: null
+        })
+        return
+      }
       const prepared = await prepareChatTurn(body)
       if (prepared.error) return sendJson(res, prepared.error.status, { error: prepared.error.message })
       const { systemMessages, messages, userRequest, agentContext, toolResults, finalSynthesis, route } = prepared
