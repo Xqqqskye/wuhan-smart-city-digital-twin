@@ -1,0 +1,62 @@
+services:
+  travel-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.travel
+    env_file:
+      - .env.local
+    environment:
+      TRAVEL_AMAP_PROXY: http://gateway:4173/api/amap
+      TRAVEL_CHECKPOINT_DB: /data/travel_checkpoints.db
+      TRAVEL_RAG_DB: /data/rag_knowledge.db
+    volumes:
+      - wuhan_agent_data:/data
+    ports:
+      - "8002:8002"
+    restart: unless-stopped
+
+  mcp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.travel
+    command: ["uvicorn", "server.mcp_server:app", "--host", "0.0.0.0", "--port", "8003"]
+    env_file:
+      - .env.local
+    environment:
+      TRAVEL_RAG_DB: /data/rag_knowledge.db
+    volumes:
+      - wuhan_agent_data:/data
+    ports:
+      - "8003:8003"
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+      args:
+        VITE_MAPBOX_TOKEN: ${VITE_MAPBOX_TOKEN:-}
+    env_file:
+      - .env.local
+    environment:
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: 4173
+      TRAVEL_API_URL: http://travel-api:8002
+      CITY_MCP_SERVER_URL: http://mcp-server:8003/mcp
+    depends_on:
+      - travel-api
+      - mcp-server
+    ports:
+      - "4173:4173"
+    restart: unless-stopped
+
+  # Optional Arize Phoenix observability UI (`docker compose --profile observability up`)
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    profiles: ["observability"]
+    ports:
+      - "6006:6006"
+      - "4317:4317"
+
+volumes:
+  wuhan_agent_data:

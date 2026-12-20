@@ -1,0 +1,10 @@
+# Python backend image powering both FastAPI Travel/RAG Engine (:8002) and MCP Server (:8003)
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY server/requirements.txt ./server/requirements.txt
+RUN pip install --no-cache-dir -r server/requirements.txt
+COPY server ./server
+COPY mock ./mock
+EXPOSE 8002 8003
+CMD ["uvicorn", "server.travel:app", "--host", "0.0.0.0", "--port", "8002"]

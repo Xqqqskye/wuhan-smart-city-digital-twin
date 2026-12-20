@@ -305,6 +305,14 @@ function removeStop(index: number, stop: Place) {
   }).catch(() => {});
 }
 
+function switchTransportStrategy(mode: 'walking' | 'transit' | 'driving') {
+  if (!plan.value || busy.value) return;
+  form.transport = mode;
+  if (scope.value) scope.value = { ...scope.value, transport: mode };
+  if (isDraft.value) return;
+  calculateEdits();
+}
+
 function changeCost(index: number, event: Event) {
   const input = event.target as HTMLInputElement;
   const cost = input.value === '' ? null : input.valueAsNumber;
@@ -437,6 +445,26 @@ onBeforeUnmount(() => {
           <ul v-if="visibleIssues.length"><li v-for="(issue, i) in visibleIssues" :key="i" :data-severity="issue.severity">{{ issue.message }}</li></ul>
           <p v-else>当前日期无待处理项。</p>
         </details>
+        <div v-if="plan.metacognition?.strategyAdvice?.length" class="metacog-card">
+          <strong>元认知策略建议</strong>
+          <div v-for="(adv, i) in plan.metacognition.strategyAdvice" :key="i" class="metacog-item">
+            <p>{{ adv.message }}</p>
+            <button v-if="adv.kind === 'switch_transport' && adv.to" type="button" class="outline" :disabled="busy"
+              @click="switchTransportStrategy(adv.to as 'transit')">{{ adv.actionLabel }}</button>
+          </div>
+        </div>
+        <details v-if="plan.critic" class="review-panel">
+          <summary>Critic 质量评审 · {{ plan.critic.overall }}/10<template v-if="plan.grounding"> · 接地率 {{ plan.grounding.groundingScore }}%</template></summary>
+          <p v-if="plan.critic.reflexionApplied">已触发 1 轮 Reflexion 反思优化并采纳更优方案。</p>
+          <ul class="rubric-list">
+            <li>片区聚合度：{{ plan.critic.dimensions.zone_coherence }}/10</li>
+            <li>预算契合度：{{ plan.critic.dimensions.budget_alignment }}/10</li>
+            <li>节奏舒适度：{{ plan.critic.dimensions.pace_and_rhythm }}/10</li>
+            <li>天气与闭馆：{{ plan.critic.dimensions.weather_and_hours }}/10</li>
+            <li>餐饮多样性：{{ plan.critic.dimensions.dining_quality }}/10</li>
+          </ul>
+          <ul v-if="plan.critic.critiques.length"><li v-for="(c, i) in plan.critic.critiques" :key="i">{{ c.message }}</li></ul>
+        </details>
         <details class="review-panel">
           <summary>智能体执行记录</summary>
           <ul><li v-for="(step, i) in plan.trace" :key="i"><strong>{{ step.role }}</strong> {{ step.detail }}</li></ul>
@@ -551,6 +579,8 @@ onBeforeUnmount(() => {
 .checkpoint-list{padding-left:0 !important;list-style:none;display:grid;gap:5px}.checkpoint-list li{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px}.checkpoint-list small{color:#08715f;font-weight:600}.cp-rollback{padding:2px 7px !important;font-size:10px}
 .guide-badge{margin-left:5px;padding:1px 4px;border-radius:4px;background:#e5f4ec;color:#075747;font-size:9px}
 .rag-tip{color:#08715f !important}.rag-tip a{color:#08715f}
+.metacog-card{margin:10px 0;padding:9px;border:1px solid #e7cfa8;border-radius:8px;background:#fff9ef;color:#5c3f12}.metacog-card p{margin:5px 0 7px;line-height:1.5}
+.rubric-list{display:grid;grid-template-columns:1fr 1fr;gap:3px 8px;padding-left:0 !important;list-style:none}
 @media(max-width:1150px){.itinerary-studio{left:14px;width:280px}}
 @media(max-width:900px){.itinerary-studio{inset:110px 12px 32px;width:auto}}
 </style>

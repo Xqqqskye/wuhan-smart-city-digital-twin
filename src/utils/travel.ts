@@ -33,6 +33,16 @@ export type Plan = {
   threadId?: string | null; checkpointId?: string | null; graphStatus?: string; nextNode?: string;
   checkpoints?: CheckpointSummary[];
   metrics?: { days: number; daysWithoutKnownConflict: number; verifiedDays: number; legsWithDuration: number; legs: number };
+  critic?: {
+    overall: number; passed: boolean; reflexionApplied?: boolean;
+    dimensions: Record<string, number>;
+    critiques: { dimension: string; score: number; day: number | null; message: string; suggestion: string }[];
+  } | null;
+  grounding?: { groundingScore: number; groundedStops: number; totalStops: number; unverifiedClaims: string[] } | null;
+  metacognition?: {
+    terminationGate: string; blockingCount: number;
+    strategyAdvice: { kind: string; from?: string; to?: string; message: string; actionLabel: string }[];
+  } | null;
   budget: {
     breakdown: Record<Category | 'toll' | 'reserve', number>; total: number; daily: number[];
     perPerson: number; unknownTolls: number; difference: number | null; provenance: Record<string, number>;

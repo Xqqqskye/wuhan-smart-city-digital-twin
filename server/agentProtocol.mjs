@@ -8,7 +8,8 @@ export const CITY_AGENT_ACTIONS = new Set([
 
 export const DEFAULT_EXTERNAL_TOOLS = [
   'realtime_traffic', 'transit_arrival', 'parking_availability', 'charging_availability',
-  'government_service_search', 'agent_memory_get', 'agent_memory_save'
+  'government_service_search', 'agent_memory_get', 'agent_memory_save',
+  'wuhan_rag_search', 'wuhan_nearby_places', 'wuhan_traffic_restriction'
 ]
 
 export const clampText = (value, length = 80) => typeof value === 'string' ? value.trim().slice(0, length) : ''

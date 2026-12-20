@@ -18,8 +18,10 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from server.critic import check_grounding, evaluate_itinerary_rubric, metacognitive_review
 from server.rag import ZONE_LABELS, get_rag_engine, infer_wuhan_zone
 from server.state_graph import END, SQLiteCheckpointer, StateGraph
+from server.telemetry import configure_telemetry, recent_traces, trace_span
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env.local")
 logger = logging.getLogger("travel.agent")
@@ -36,9 +38,10 @@ TRAVEL_METRICS = {
 NODE_LABELS = {
     "research_and_context": "地点调研智能体与环境智能体并发检索中…",
     "schedule_draft": "行程编排智能体生成每日主题与候选组合…",
+    "critic_review": "批评者智能体按 5 维量表评审草稿与事实接地…",
     "evaluate_plan": "交通、酒旅与校验智能体并发算路与核对约束…",
     "repair_step": "校验智能体检测到冲突，正在自动修订…",
-    "finalize": "汇总最终校验报告与检查点快照…",
+    "finalize": "汇总最终校验报告、元认知建议与检查点快照…",
 }
 
 
@@ -65,6 +68,7 @@ async def lifespan(_app: FastAPI):
         limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
     )
     try:
+        configure_telemetry()
         try:
             stats = await get_rag_engine().sync_files(shared_http_client)
             logger.info("RAG knowledge base synced: %s", stats)
@@ -1058,7 +1062,7 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
     return selections
 
 
-async def schedule_agent(client, request, places, weather, guides, origin=None):
+async def schedule_agent(client, request, places, weather, guides, origin=None, reflexion_feedback: str = ""):
     trip_dates = [request.startDate + timedelta(days=offset) for offset in range(request.days)]
 
     bp = infer_budget_profile(request)
@@ -1103,6 +1107,9 @@ async def schedule_agent(client, request, places, weather, guides, origin=None):
         "guides": [{"title": g["title"], "text": g["text"][:150], "zone": g.get("zoneLabel", "")} for g in guides[:3]],
         "userMemories": [f"[{m['kind']}] {m['content']}" for m in user_memories],
     }
+    if reflexion_feedback:
+        system_prompt += " 请严格修正以下 Critic 批评者指出的问题，输出更优的每日景点组合。"
+        payload["criticFeedback"] = reflexion_feedback
     model = await ask_qwen(client, system_prompt, payload, AttractionSchedule)
     if model:
         chosen_days, err = _validate_attraction_schedule(model, request, by_id)
@@ -1893,6 +1900,9 @@ def _plan_response_from_snapshot(
         "guides": snapshot.get("guides", []),
         "trace": snapshot.get("trace", []),
         "repairs": snapshot.get("repairs", []),
+        "critic": snapshot.get("critic"),
+        "grounding": snapshot.get("grounding"),
+        "metacognition": snapshot.get("metacognition"),
         "threadId": thread_id,
         "checkpointId": checkpoint_id,
         "graphStatus": graph_status,
@@ -1913,95 +1923,169 @@ def _plan_response_from_snapshot(
 
 def build_travel_graph(client, cp: SQLiteCheckpointer | None) -> StateGraph:
     """Directed StateGraph:
-    research_and_context -> schedule_draft -> [HITL interrupt] -> evaluate_plan
-    -> (repair_step loop | finalize) -> END
+    research_and_context -> schedule_draft -> critic_review (Reflexion) -> [HITL interrupt]
+    -> evaluate_plan -> (repair_step loop with Termination Gate | finalize + Metacognition) -> END
     """
 
     async def research_and_context_node(gstate: dict):
         request = TravelRequest.model_validate(gstate["request"])
-        guides = await rag_guide_context(client, request, top_k=5)
-        try:
-            places, weather = await asyncio.gather(
-                destination_agent(client, request, guides),
-                context_agent(client, request),
-            )
-            origins = await find_places(client, request.city, None, request.origin, limit=4) if request.origin else []
-        except ProviderError as error:
-            raise HTTPException(502, str(error)) from error
-        if request.origin and not origins:
-            raise HTTPException(422, "目的地市内未找到该出发点，请输入明确地点或从首个景点开始。")
-        if len(places["attraction"]) < request.days or not places["food"] or (request.days > 1 and not places["hotel"]):
-            raise HTTPException(422, "目的地候选地点不足。请核对城市、排除项或缩短行程。")
-        return {
-            "_places_by_cat": {k: [p.model_dump(mode="json") for p in v] for k, v in places.items()},
-            "_origin": origins[0].model_dump(mode="json") if origins else None,
-            "candidates": [p.model_dump(mode="json") for group in places.values() for p in group],
-            "weather": weather,
-            "guides": guides,
-        }
+        with trace_span("travel.research_and_context", {"city": request.city, "days": request.days, "budget": request.budget or 0}) as attrs:
+            guides = await rag_guide_context(client, request, top_k=5)
+            try:
+                places, weather = await asyncio.gather(
+                    destination_agent(client, request, guides),
+                    context_agent(client, request),
+                )
+                origins = await find_places(client, request.city, None, request.origin, limit=4) if request.origin else []
+            except ProviderError as error:
+                raise HTTPException(502, str(error)) from error
+            if request.origin and not origins:
+                raise HTTPException(422, "目的地市内未找到该出发点，请输入明确地点或从首个景点开始。")
+            if len(places["attraction"]) < request.days or not places["food"] or (request.days > 1 and not places["hotel"]):
+                raise HTTPException(422, "目的地候选地点不足。请核对城市、排除项或缩短行程。")
+            attrs["candidates"] = sum(len(v) for v in places.values())
+            attrs["rag_hits"] = len(guides)
+            return {
+                "_places_by_cat": {k: [p.model_dump(mode="json") for p in v] for k, v in places.items()},
+                "_origin": origins[0].model_dump(mode="json") if origins else None,
+                "candidates": [p.model_dump(mode="json") for group in places.values() for p in group],
+                "weather": weather,
+                "guides": guides,
+            }
 
     async def schedule_draft_node(gstate: dict):
         request = TravelRequest.model_validate(gstate["request"])
-        places = {k: [Place.model_validate(p) for p in v] for k, v in gstate.pop("_places_by_cat").items()}
-        origin_raw = gstate.pop("_origin", None)
+        places_raw = gstate.get("_places_by_cat") or {}
+        places = {k: [Place.model_validate(p) for p in v] for k, v in places_raw.items()}
+        origin_raw = gstate.get("_origin")
         origin = Place.model_validate(origin_raw) if origin_raw else None
         weather = gstate.get("weather") or {}
         guides = gstate.get("guides") or []
-        selection, method = await schedule_agent(client, request, places, weather, guides, origin=origin)
-        TRAVEL_METRICS["draftCalls"] += 1
-        TRAVEL_METRICS["scheduleMethods"][method] = TRAVEL_METRICS["scheduleMethods"].get(method, 0) + 1
-        days = assemble_days(request, selection, places, origin)
-        state = WorkflowState(
-            request=request,
-            days=days,
-            weather=weather,
-            guides=guides,
-            candidates=[p for group in places.values() for p in group],
-        )
-        trace(state, "主管智能体", f"确认 {request.city} · {request.days} 天 · {request.travelers} 人")
-        rag_mode = guides[0].get("mode", "keyword_only") if guides else "empty"
-        rag_label = "混合检索(BM25+向量)" if rag_mode == "hybrid" else "BM25关键词检索"
-        trace(state, "地点调研智能体", f"收集 {len(state.candidates)} 个高德候选，本地知识库（{rag_label}）命中 {len(guides)} 条")
-        trace(state, "环境智能体", f"查询天气，当前取得 {len(weather)} 天预报")
-        trace(state, "行程规划智能体", f"{method}安排每日主题和核心地点")
-        return _serialize_workflow_state(state, method=method, phase="draft")
+        with trace_span("travel.schedule_draft", {"city": request.city, "days": request.days}) as attrs:
+            selection, method = await schedule_agent(client, request, places, weather, guides, origin=origin)
+            attrs["method"] = method
+            TRAVEL_METRICS["draftCalls"] += 1
+            TRAVEL_METRICS["scheduleMethods"][method] = TRAVEL_METRICS["scheduleMethods"].get(method, 0) + 1
+            days = assemble_days(request, selection, places, origin)
+            state = WorkflowState(
+                request=request,
+                days=days,
+                weather=weather,
+                guides=guides,
+                candidates=[p for group in places.values() for p in group],
+            )
+            trace(state, "主管智能体", f"确认 {request.city} · {request.days} 天 · {request.travelers} 人")
+            rag_mode = guides[0].get("mode", "keyword_only") if guides else "empty"
+            rag_label = "混合检索(BM25+向量)" if rag_mode == "hybrid" else "BM25关键词检索"
+            trace(state, "地点调研智能体", f"收集 {len(state.candidates)} 个高德候选，本地知识库（{rag_label}）命中 {len(guides)} 条")
+            trace(state, "环境智能体", f"查询天气，当前取得 {len(weather)} 天预报")
+            trace(state, "行程规划智能体", f"{method}安排每日主题和核心地点")
+            return {
+                **_serialize_workflow_state(state, method=method, phase="draft"),
+                "_places_by_cat": places_raw,
+                "_origin": origin_raw,
+            }
+
+    async def critic_review_node(gstate: dict):
+        state = _deserialize_workflow_state(gstate)
+        places_raw = gstate.pop("_places_by_cat", None)
+        origin_raw = gstate.pop("_origin", None)
+        bp = infer_budget_profile(state.request)
+        rag = get_rag_engine()
+        with trace_span("travel.critic_review", {"city": state.request.city, "days": state.request.days}) as attrs:
+            rubric = evaluate_itinerary_rubric(
+                state.days, state.request, state.weather, bp,
+                opening_windows_fn=opening_windows, is_non_meal_fn=rag.is_known_non_meal,
+            )
+            grounding = check_grounding(state.days)
+            reflexion_applied = False
+            method = gstate.get("method", "")
+
+            # Trigger 1-shot Reflexion rewrite if rubric did not pass and full candidate pool is available
+            if not rubric["passed"] and rubric["reflexionPrompt"] and places_raw:
+                places = {k: [Place.model_validate(p) for p in v] for k, v in places_raw.items()}
+                origin = Place.model_validate(origin_raw) if origin_raw else None
+                sel2, method2 = await schedule_agent(
+                    client, state.request, places, state.weather, state.guides,
+                    origin=origin, reflexion_feedback=rubric["reflexionPrompt"],
+                )
+                days2 = assemble_days(state.request, sel2, places, origin)
+                rubric2 = evaluate_itinerary_rubric(
+                    days2, state.request, state.weather, bp,
+                    opening_windows_fn=opening_windows, is_non_meal_fn=rag.is_known_non_meal,
+                )
+                if rubric2["overall"] > rubric["overall"]:
+                    state.days = days2
+                    rubric = rubric2
+                    grounding = check_grounding(days2)
+                    method = f"{method2}（反思优化）"
+                    reflexion_applied = True
+            rubric_out = {**rubric, "reflexionApplied": reflexion_applied}
+            attrs["rubric_overall"] = rubric_out["overall"]
+            attrs["grounding_score"] = grounding["groundingScore"]
+            attrs["reflexion_applied"] = reflexion_applied
+            trace(
+                state,
+                "批评者智能体",
+                f"5 维量表得分 {rubric_out['overall']}/10，事实接地率 {grounding['groundingScore']}%"
+                + ("（已触发 1 轮 Reflexion 反思优化）" if reflexion_applied else "（草稿通过评审）"),
+            )
+            return {
+                **_serialize_workflow_state(state, method=method, phase="draft"),
+                "critic": rubric_out,
+                "grounding": grounding,
+            }
 
     async def evaluate_plan_node(gstate: dict):
         state = _deserialize_workflow_state(gstate)
-        if not state.weather:
-            state.weather = await context_agent(client, state.request)
-            trace(state, "环境智能体", f"取得 {len(state.weather)} 天预报，按日期校验户外安排")
-        result, quotes = await _evaluate_with_quotes(client, state)
-        trace(state, "交通智能体", "计算每日相邻站点的道路耗时与交通费用")
-        trace(
-            state,
-            "酒旅与票务智能体",
-            "按日期核对报价、库存及预约要求"
-            if os.getenv("TRAVEL_INVENTORY_URL")
-            else "门票与住宿采用参考价，库存和预约状态待核实",
-        )
-        gstate["_quotes"] = quotes
-        gstate["_attempted"] = {stop_sequence(state.days)}
-        gstate["_repair_attempts"] = 0
-        return {
-            **_serialize_workflow_state(
+        with trace_span("travel.evaluate_plan", {"city": state.request.city, "transport": state.request.transport}) as attrs:
+            if not state.weather:
+                state.weather = await context_agent(client, state.request)
+                trace(state, "环境智能体", f"取得 {len(state.weather)} 天预报，按日期校验户外安排")
+            result, quotes = await _evaluate_with_quotes(client, state)
+            attrs["blocking_issues"] = score(result)[0]
+            trace(state, "交通智能体", "计算每日相邻站点的道路耗时与交通费用")
+            trace(
                 state,
-                method=gstate.get("method", ""),
-                phase="confirmed",
-                result=result,
-                repairs=[],
-            ),
-            "_quotes": quotes,
-            "_attempted": {stop_sequence(state.days)},
-            "_repair_attempts": 0,
-        }
+                "酒旅与票务智能体",
+                "按日期核对报价、库存及预约要求"
+                if os.getenv("TRAVEL_INVENTORY_URL")
+                else "门票与住宿采用参考价，库存和预约状态结合本地知识库核验",
+            )
+            gstate["_quotes"] = quotes
+            gstate["_attempted"] = {stop_sequence(state.days)}
+            gstate["_repair_attempts"] = 0
+            gstate["_stalled_attempts"] = 0
+            return {
+                **_serialize_workflow_state(
+                    state,
+                    method=gstate.get("method", ""),
+                    phase="confirmed",
+                    result=result,
+                    repairs=[],
+                ),
+                "_quotes": quotes,
+                "_attempted": {stop_sequence(state.days)},
+                "_repair_attempts": 0,
+                "_stalled_attempts": 0,
+                "_termination_reason": "pending",
+            }
 
     def route_after_evaluate(gstate: dict) -> str:
         if not gstate.get("_repair_enabled", False):
+            gstate["_termination_reason"] = "repair_disabled"
+            return "finalize"
+        blocking_cnt = score(gstate["result"])[0]
+        if blocking_cnt == 0:
+            gstate["_termination_reason"] = "passed_early" if not gstate.get("repairs") else "resolved_after_repair"
+            return "finalize"
+        if gstate.get("_stalled_attempts", 0) >= 2:
+            gstate["_termination_reason"] = "stalled_no_gain"
             return "finalize"
         max_repairs = gstate.get("_max_repairs", 3)
         max_attempts = gstate.get("_max_attempts", 6)
         if len(gstate.get("repairs", [])) >= max_repairs or gstate.get("_repair_attempts", 0) >= max_attempts:
+            gstate["_termination_reason"] = "max_repairs_reached"
             return "finalize"
         state = _deserialize_workflow_state(gstate)
         proposal = proposed_repair(
@@ -2012,6 +2096,7 @@ def build_travel_graph(client, cp: SQLiteCheckpointer | None) -> StateGraph:
             quotes=gstate.get("_quotes"),
         )
         if proposal is None:
+            gstate["_termination_reason"] = "needs_user_decision"
             return "finalize"
         gstate["_next_proposal"] = proposal
         return "repair_step"
@@ -2023,66 +2108,95 @@ def build_travel_graph(client, cp: SQLiteCheckpointer | None) -> StateGraph:
         attempted = set(gstate.get("_attempted", set()))
         attempted.add(stop_sequence(candidate_days))
         attempts = gstate.get("_repair_attempts", 0) + 1
-        state.days = candidate_days
-        updated, updated_quotes = await _evaluate_with_quotes(client, state)
-        previous = gstate["result"]
-        repairs = list(gstate.get("repairs", []))
-        if better_repair(previous, updated):
-            before = {place.id: place.name for place in old_days[day - 1].stops}
-            after = {place.id: place.name for place in state.days[day - 1].stops}
-            repairs.append({
-                "day": day,
-                "reason": reason,
-                "removed": [before[key] for key in before.keys() - after.keys()],
-                "added": [after[key] for key in after.keys() - before.keys()],
-            })
+        stalled = gstate.get("_stalled_attempts", 0)
+        with trace_span("travel.repair_step", {"day": day, "reason": reason, "attempt": attempts}) as attrs:
+            state.days = candidate_days
+            updated, updated_quotes = await _evaluate_with_quotes(client, state)
+            previous = gstate["result"]
+            repairs = list(gstate.get("repairs", []))
+            if better_repair(previous, updated):
+                attrs["accepted"] = True
+                before = {place.id: place.name for place in old_days[day - 1].stops}
+                after = {place.id: place.name for place in state.days[day - 1].stops}
+                repairs.append({
+                    "day": day,
+                    "reason": reason,
+                    "removed": [before[key] for key in before.keys() - after.keys()],
+                    "added": [after[key] for key in after.keys() - before.keys()],
+                })
+                return {
+                    **_serialize_workflow_state(
+                        state,
+                        method=gstate.get("method", ""),
+                        phase="confirmed",
+                        result=updated,
+                        repairs=repairs,
+                    ),
+                    "_quotes": updated_quotes,
+                    "_attempted": attempted,
+                    "_repair_attempts": attempts,
+                    "_stalled_attempts": 0,
+                }
+            attrs["accepted"] = False
+            state.days = old_days
+            return {
+                "_attempted": attempted,
+                "_repair_attempts": attempts,
+                "_stalled_attempts": stalled + 1,
+            }
+
+    async def finalize_node(gstate: dict):
+        termination_reason = gstate.pop("_termination_reason", "completed")
+        for transient in ("_quotes", "_attempted", "_repair_attempts", "_stalled_attempts", "_repair_enabled",
+                          "_restricted_day", "_max_repairs", "_max_attempts", "_next_proposal",
+                          "_places_by_cat", "_origin"):
+            gstate.pop(transient, None)
+        state = _deserialize_workflow_state(gstate)
+        result = gstate["result"]
+        repairs = gstate.get("repairs", [])
+        bp = infer_budget_profile(state.request)
+        rag = get_rag_engine()
+        with trace_span("travel.finalize", {"termination_gate": termination_reason, "repairs": len(repairs)}) as attrs:
+            rubric = evaluate_itinerary_rubric(
+                state.days, state.request, state.weather, bp,
+                opening_windows_fn=opening_windows, is_non_meal_fn=rag.is_known_non_meal,
+            )
+            rubric["reflexionApplied"] = bool((gstate.get("critic") or {}).get("reflexionApplied"))
+            grounding = check_grounding(state.days)
+            metacog = metacognitive_review(
+                state.request, result.get("issues", []), repairs, rubric, grounding, termination_reason
+            )
+            attrs["rubric_overall"] = rubric["overall"]
+            attrs["grounding_score"] = grounding["groundingScore"]
+            TRAVEL_METRICS["confirmCalls"] += 1
+            TRAVEL_METRICS["totalRepairsAccepted"] += len(repairs)
+            trace(state, "校验智能体", f"发现 {score(result)[0]} 项冲突，自动修订 {len(repairs)} 次（终止门：{termination_reason}）")
+            if metacog["strategyAdvice"]:
+                trace(state, "元认知监控", metacog["strategyAdvice"][0]["message"])
             return {
                 **_serialize_workflow_state(
                     state,
                     method=gstate.get("method", ""),
                     phase="confirmed",
-                    result=updated,
+                    result=result,
                     repairs=repairs,
                 ),
-                "_quotes": updated_quotes,
-                "_attempted": attempted,
-                "_repair_attempts": attempts,
+                "critic": rubric,
+                "grounding": grounding,
+                "metacognition": metacog,
             }
-        # Reject non-improving candidate and keep previous state.
-        state.days = old_days
-        return {
-            "_attempted": attempted,
-            "_repair_attempts": attempts,
-        }
-
-    async def finalize_node(gstate: dict):
-        # Strip transient non-JSON fields before SQLite checkpoint write.
-        for transient in ("_quotes", "_attempted", "_repair_attempts", "_repair_enabled",
-                          "_restricted_day", "_max_repairs", "_max_attempts", "_next_proposal"):
-            gstate.pop(transient, None)
-        state = _deserialize_workflow_state(gstate)
-        result = gstate["result"]
-        repairs = gstate.get("repairs", [])
-        TRAVEL_METRICS["confirmCalls"] += 1
-        TRAVEL_METRICS["totalRepairsAccepted"] += len(repairs)
-        trace(state, "校验智能体", f"发现 {score(result)[0]} 项冲突，自动修订 {len(repairs)} 次")
-        return _serialize_workflow_state(
-            state,
-            method=gstate.get("method", ""),
-            phase="confirmed",
-            result=result,
-            repairs=repairs,
-        )
 
     graph = StateGraph(checkpointer=cp)
     graph.add_node("research_and_context", research_and_context_node)
     graph.add_node("schedule_draft", schedule_draft_node)
+    graph.add_node("critic_review", critic_review_node)
     graph.add_node("evaluate_plan", evaluate_plan_node)
     graph.add_node("repair_step", repair_step_node)
     graph.add_node("finalize", finalize_node)
     graph.set_entry_point("research_and_context")
     graph.add_edge("research_and_context", "schedule_draft")
-    graph.add_edge("schedule_draft", "evaluate_plan")
+    graph.add_edge("schedule_draft", "critic_review")
+    graph.add_edge("critic_review", "evaluate_plan")
     graph.add_conditional_edges("evaluate_plan", route_after_evaluate)
     graph.add_conditional_edges("repair_step", route_after_evaluate)
     graph.add_edge("finalize", END)
@@ -2568,6 +2682,11 @@ async def rag_nearby(body: RagNearbyRequest):
     return {"city": body.city, "category": body.category, "count": len(items), "results": items}
 
 
+@app.get("/api/travel/traces")
+async def travel_traces(limit: int = Query(default=40, ge=1, le=200), prefix: str | None = Query(default=None)):
+    return recent_traces(limit=limit, name_prefix=prefix)
+
+
 @app.post("/api/travel/rag/feedback")
 async def rag_feedback(body: RagFeedbackRequest):
     rec = get_rag_engine().record_feedback(
@@ -2726,6 +2845,11 @@ async def rag_nearby(body: RagNearbyRequest):
         zone=body.zone, query=body.query, limit=body.limit,
     )
     return {"city": body.city, "category": body.category, "count": len(items), "results": items}
+
+
+@app.get("/api/travel/traces")
+async def travel_traces(limit: int = Query(default=40, ge=1, le=200), prefix: str | None = Query(default=None)):
+    return recent_traces(limit=limit, name_prefix=prefix)
 
 
 @app.post("/api/travel/rag/feedback")
