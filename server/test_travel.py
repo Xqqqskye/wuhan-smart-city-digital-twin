@@ -5,9 +5,10 @@ from unittest.mock import AsyncMock, patch
 from server.state_graph import END, SQLiteCheckpointer
 from server.travel import (Day, DaySelection, ModelSchedule, Place, Quote, Revision, RollbackRequest, TravelRequest,
                            WorkflowState, _filter_food_candidates, _is_dining_suitable, _optimize_unpinned_draft_days,
-                           _parse_pois, better_repair, budget_agent, classify_venue, infer_hotel_tier, map_agent,
-                           opening_policy, opening_windows, optimize_day_order, proposed_repair, restore_state,
-                           rollback_travel_thread, route_cache, set_checkpointer, validate_model_schedule, verify)
+                           _parse_pois, better_repair, budget_agent, classify_venue, infer_budget_profile,
+                           infer_hotel_tier, map_agent, opening_policy, opening_windows, optimize_day_order,
+                           proposed_repair, restore_state, rollback_travel_thread, route_cache, set_checkpointer,
+                           validate_model_schedule, verify)
 
 
 MONDAY = date(2026, 12, 7)
@@ -330,6 +331,31 @@ class ItineraryChecks(unittest.TestCase):
         pinned = WorkflowState(request=self.request, days=[Day(date=MONDAY, stops=[s1, s2, s3, s4], pinned=["s2"])])
         _optimize_unpinned_draft_days(pinned)
         self.assertEqual([p.id for p in pinned.days[0].stops], ["s1", "s2", "s3", "s4"])
+
+    def test_budget_profile_scales_across_600_1000_2000_and_5000(self):
+        p600 = infer_budget_profile(TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=1, budget=600))
+        p1000 = infer_budget_profile(TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=1, budget=1000))
+        p2000 = infer_budget_profile(TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=1, budget=2000))
+        p5000 = infer_budget_profile(TravelRequest(city="武汉市", startDate=MONDAY, days=2, travelers=1, budget=5000))
+        self.assertEqual([p600["tier"], p1000["tier"], p2000["tier"], p5000["tier"]],
+                         ["value", "comfort", "upscale", "luxury"])
+        self.assertLess(p600["mealTarget"], p1000["mealTarget"])
+        self.assertLess(p1000["mealTarget"], p2000["mealTarget"])
+        self.assertLess(p2000["mealTarget"], p5000["mealTarget"])
+        self.assertLess(p1000["hotelTarget"], p5000["hotelTarget"])
+
+    def test_verify_respects_rag_reservation_policy_without_false_inventory_unknown(self):
+        free_spot = place("ymc", "阅马场", reservationPolicy="none", hoursWeek="每日 00:00-23:59", estimatedCost=0.0)
+        adv_spot = place("gd", "古德寺", reservationPolicy="required_ahead", hoursWeek="每日 08:00-17:00", estimatedCost=13.0)
+        day = Day(date=MONDAY, stops=[free_spot, adv_spot])
+        req = TravelRequest(city="武汉市", startDate=MONDAY, days=1, travelers=1, budget=500)
+        budget = budget_agent(req, [day], [[{"minutes": 10, "toll": 0, "walkMinutes": 10}]], {})
+        issues, _ = verify(req, [day], [[{"minutes": 10, "toll": 0, "walkMinutes": 10}]], self.weather, budget, {})
+        inv_unknown_ids = {i["stopId"] for i in issues if i["code"] == "inventory_unknown"}
+        res_adv_ids = {i["stopId"] for i in issues if i["code"] == "reservation"}
+        self.assertNotIn("ymc", inv_unknown_ids)
+        self.assertNotIn("gd", inv_unknown_ids)
+        self.assertIn("gd", res_adv_ids)
 
 
 class TransitDepartureTests(unittest.IsolatedAsyncioTestCase):

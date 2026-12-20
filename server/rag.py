@@ -1096,9 +1096,13 @@ class LocalHybridRAG:
         zone: str | None = None,
         query: str = "",
         exclude_non_meal: bool = True,
+        exclude_suburb: bool = False,
+        min_price: float | None = None,
+        max_price: float | None = None,
+        target_price: float | None = None,
         limit: int = 8,
     ) -> list[dict[str, Any]]:
-        """Geospatial Haversine pre-filter over real `places_fact` entities (334 attr / 457 food / 368 hotel)."""
+        """Geospatial Haversine + price-band pre-filter over real `places_fact` entities."""
         self.ensure_loaded_sync()
         city_key = (city or "武汉市").removesuffix("市")
         anchor = (lng, lat)
@@ -1109,6 +1113,8 @@ class LocalHybridRAG:
                 continue
             if zone and entry["zone"] != zone:
                 continue
+            if exclude_suburb and entry["isSuburb"]:
+                continue
             if entry["lng"] is None or entry["lat"] is None:
                 continue
             if exclude_non_meal and category == "food" and entry["diningTier"] == "non_meal":
@@ -1116,13 +1122,21 @@ class LocalHybridRAG:
             dist = _metres(anchor, (entry["lng"], entry["lat"]))
             if dist > radius_m:
                 continue
+            price = entry["ticketPrice"]
+            if (min_price is not None or max_price is not None) and (price is None or price <= 0):
+                continue
+            if min_price is not None and price is not None and price < min_price:
+                continue
+            if max_price is not None and price is not None and price > max_price:
+                continue
             if q_lower:
                 hay = f"{entry['canonicalName']} {entry['subType']} {entry['signatureItems']} {entry['summary']}".lower()
                 if q_lower not in hay:
                     continue
             bonus = 200 if entry["diningTier"] == "recommended" else 0
             fb_pen = self.negative_feedback_penalty(entry["canonicalName"])
-            hits.append((dist + fb_pen - bonus, dist, entry))
+            price_pen = abs(price - target_price) * 8 if (target_price is not None and price is not None) else 0
+            hits.append((dist + price_pen + fb_pen - bonus, dist, entry))
         hits.sort(key=lambda item: item[0])
         return [
             {
@@ -1132,6 +1146,7 @@ class LocalHybridRAG:
                 "subType": e["subType"],
                 "zone": e["zone"],
                 "zoneLabel": e["zoneLabel"],
+                "isSuburb": e["isSuburb"],
                 "gcj": [e["lng"], e["lat"]],
                 "distanceM": dist,
                 "price": e["ticketPrice"],
@@ -1141,6 +1156,8 @@ class LocalHybridRAG:
                 "diningTier": e["diningTier"],
                 "sourceTier": e["sourceTier"],
                 "sourceUrl": e["sourceUrl"],
+                "verifiedAt": e["verifiedAt"],
+                "summary": e["summary"],
             }
             for _, dist, e in hits[:limit]
         ]

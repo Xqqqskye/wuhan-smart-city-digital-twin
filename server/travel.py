@@ -323,6 +323,63 @@ def classify_venue(name, type_name):
 _poi_cache: dict[tuple, tuple[float, list[Place]]] = {}
 
 
+def infer_budget_profile(request: TravelRequest) -> dict:
+    """Compute realistic meal, hotel, and attraction target bands from user budget and preferences."""
+    pref = request.preferences or ""
+    per_person_day = (
+        request.budget / max(1, request.days * request.travelers)
+        if request.budget is not None
+        else None
+    )
+    if re.search(r"奢华|顶奢|黑珍珠|五星奢享", pref) or (per_person_day is not None and per_person_day >= 1400):
+        return {
+            "tier": "luxury",
+            "label": "奢享体验",
+            "mealMin": 200.0,
+            "mealTarget": 380.0,
+            "mealMax": 800.0,
+            "hotelMin": 720.0,
+            "hotelTarget": 1000.0,
+            "hotelMax": 1800.0,
+            "preferPaidAttractions": True,
+        }
+    if re.search(r"高端|品质|五星|豪华|江景", pref) or (per_person_day is not None and per_person_day >= 700):
+        return {
+            "tier": "upscale",
+            "label": "品质精选",
+            "mealMin": 120.0,
+            "mealTarget": 200.0,
+            "mealMax": 360.0,
+            "hotelMin": 450.0,
+            "hotelTarget": 650.0,
+            "hotelMax": 950.0,
+            "preferPaidAttractions": True,
+        }
+    if re.search(r"经济|穷游|省钱|平价|便宜", pref) or (per_person_day is not None and per_person_day < 350):
+        return {
+            "tier": "value",
+            "label": "经济实惠",
+            "mealMin": 12.0,
+            "mealTarget": 45.0,
+            "mealMax": 80.0,
+            "hotelMin": 80.0,
+            "hotelTarget": 190.0,
+            "hotelMax": 270.0,
+            "preferPaidAttractions": False,
+        }
+    return {
+        "tier": "comfort",
+        "label": "舒适平衡",
+        "mealMin": 55.0,
+        "mealTarget": 95.0,
+        "mealMax": 165.0,
+        "hotelMin": 250.0,
+        "hotelTarget": 360.0,
+        "hotelMax": 520.0,
+        "preferPaidAttractions": False,
+    }
+
+
 def infer_hotel_tier(request: TravelRequest) -> dict:
     """Map user budget & preference keywords to an Amap lodging sub-category instead of unranked motels."""
     pref = request.preferences or ""
@@ -336,11 +393,44 @@ def infer_hotel_tier(request: TravelRequest) -> dict:
         return {"tier": "value", "label": "经济商务", "types": "100104|100105", "keyword": "商务酒店", "cost": 180}
     if request.budget is not None:
         per_person_day = request.budget / max(1, request.days * request.travelers)
+        if per_person_day >= 1400:
+            return {"tier": "luxury", "label": "奢华五星", "types": "100102", "keyword": "五星级酒店", "cost": 900}
         if per_person_day >= 700:
             return {"tier": "luxury", "label": "高档/五星", "types": "100102", "keyword": "高端酒店", "cost": 480}
         if per_person_day >= 380:
             return {"tier": "comfort", "label": "舒适/四星", "types": "100103|100104", "keyword": "舒适酒店", "cost": 280}
     return {"tier": "value", "label": "经济商务", "types": "100104|100105", "keyword": "商务酒店", "cost": 180}
+
+
+def _rag_item_to_place(item: dict, city: str) -> Place:
+    """Convert a real ChinaTravel/RAG nearby place dict into a first-class Place entity."""
+    cat = item["category"]
+    sub = item.get("subType") or ""
+    zone_label = item.get("zoneLabel") or ""
+    addr = " · ".join(part for part in (zone_label, sub) if part)
+    return Place(
+        id=item["id"],
+        name=item["name"],
+        address=addr,
+        category=cat,
+        gcj=(float(item["gcj"][0]), float(item["gcj"][1])),
+        district="",
+        city=city,
+        cityCode="027" if "武汉" in city else "",
+        venue="indoor",
+        hoursWeek=str(item.get("openHours") or "")[:300],
+        duration=item.get("recommendDurationMins") if cat == "attraction" else None,
+        estimatedCost=item.get("price"),
+        zone=str(item.get("zone") or ""),
+        zoneLabel=zone_label,
+        isSuburb=bool(item.get("isSuburb")),
+        subType=sub[:40],
+        signatureItems=str(item.get("signatureItems") or "")[:240],
+        sourceTier=str(item.get("sourceTier") or "benchmark"),
+        verifiedAt=str(item.get("verifiedAt") or ""),
+        knowledgeNote=str(item.get("summary") or "")[:240],
+        knowledgeUrl=str(item.get("sourceUrl") or "")[:500],
+    )
 
 
 def _parse_positive_float(value, max_value=100000.0):
@@ -791,6 +881,8 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
     near the end of the day (or evening hotel), avoiding canteens and milk-tea/fast-food chains."""
     by_id = {place.id: place for group in places.values() for place in group}
     hotel_tier = infer_hotel_tier(request)
+    bp = infer_budget_profile(request)
+    rag = get_rag_engine()
     food_types = "" if _wants_casual_food(request) else FOOD_MAIN_TYPES
     food_pref = ""
     if request.preferences:
@@ -836,6 +928,9 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
     dinner_results = around_results[n_days:2 * n_days]
     nearby_hotels_per_day = around_results[2 * n_days:]
 
+    high_budget = bp["tier"] in {"upscale", "luxury"}
+    low_budget = bp["tier"] == "value"
+
     used_foods = set()
     selections: list[DaySelection] = []
     for idx, day in enumerate(day_plans):
@@ -844,9 +939,34 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
         hotel_id = None
         if idx < request.days - 1:
             mid = midpoints[idx]
-            hotel_pool = [p for p in [*nearby_hotels_per_day[idx], *places["hotel"]] if not excluded(p, request)]
+            # Pull budget-matched real hotels from RAG (ChinaTravel 368 hotels) around midpoint
+            rag_hotels = rag.search_nearby_places(
+                mid[0], mid[1], city=request.city, category="hotel",
+                radius_m=8000 if high_budget else 5000,
+                min_price=bp["hotelMin"], max_price=bp["hotelMax"], target_price=bp["hotelTarget"],
+                exclude_suburb=True, limit=8,
+            )
+            if not rag_hotels and high_budget:
+                rag_hotels = rag.search_nearby_places(
+                    mid[0], mid[1], city=request.city, category="hotel",
+                    radius_m=15000, min_price=bp["hotelMin"], max_price=bp["hotelMax"],
+                    target_price=bp["hotelTarget"], exclude_suburb=True, limit=6,
+                )
+            rag_hotel_places = [_rag_item_to_place(h, request.city) for h in rag_hotels]
+            hotel_pool = [p for p in [*rag_hotel_places, *nearby_hotels_per_day[idx], *places["hotel"]] if not excluded(p, request)]
             unique_hotels = list({p.id: p for p in hotel_pool}.values())
-            unique_hotels.sort(key=lambda p: metres_between(p.gcj, mid))
+
+            def hotel_score(p: Place):
+                dist = metres_between(p.gcj, mid)
+                price = p.estimatedCost
+                if price is None or price <= 0:
+                    # Unknown price loses to real budget-matched hotels when user specified a budget
+                    return (1 if request.budget is not None else 0, dist + 2500)
+                in_band = bp["hotelMin"] <= price <= bp["hotelMax"]
+                gap = abs(price - bp["hotelTarget"])
+                return (0 if in_band else 1, gap * 5 + dist * 0.35)
+
+            unique_hotels.sort(key=hotel_score)
             if unique_hotels:
                 hotel_place = unique_hotels[0]
                 hotel_id = hotel_place.id
@@ -854,8 +974,38 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
                     places["hotel"].append(hotel_place)
                     by_id[hotel_place.id] = hotel_place
 
-        combined_food = [p for p in [*lunch_results[idx], *dinner_results[idx], *places["food"]] if not excluded(p, request)]
+        # Pull budget-matched real restaurants from RAG (ChinaTravel 457 restaurants) around lunch & dinner anchors
+        food_radius = 4500 if high_budget else 2500
+        rag_lunch = rag.search_nearby_places(
+            lunch_anchors[idx][0], lunch_anchors[idx][1], city=request.city, category="food",
+            radius_m=food_radius, query=food_pref,
+            min_price=bp["mealMin"], max_price=bp["mealMax"], target_price=bp["mealTarget"],
+            exclude_non_meal=not _wants_casual_food(request), exclude_suburb=True, limit=10,
+        )
+        rag_dinner = rag.search_nearby_places(
+            dinner_anchors[idx][0], dinner_anchors[idx][1], city=request.city, category="food",
+            radius_m=food_radius, query=food_pref,
+            min_price=bp["mealMin"], max_price=bp["mealMax"], target_price=bp["mealTarget"],
+            exclude_non_meal=not _wants_casual_food(request), exclude_suburb=True, limit=10,
+        )
+        if high_budget and (len(rag_lunch) + len(rag_dinner) < 3):
+            rag_dinner = rag.search_nearby_places(
+                dinner_anchors[idx][0], dinner_anchors[idx][1], city=request.city, category="food",
+                radius_m=10000, query=food_pref,
+                min_price=bp["mealMin"], max_price=bp["mealMax"], target_price=bp["mealTarget"],
+                exclude_non_meal=not _wants_casual_food(request), exclude_suburb=True, limit=8,
+            )
+        rag_food_places = [_rag_item_to_place(f, request.city) for f in [*rag_lunch, *rag_dinner]]
+        combined_food = [p for p in [*rag_food_places, *lunch_results[idx], *dinner_results[idx], *places["food"]] if not excluded(p, request)]
         unique_food = _filter_food_candidates(list({p.id: p for p in combined_food}.values()), request)
+
+        def _meal_price_fit(p: Place):
+            price = p.estimatedCost
+            if price is None or price <= 0:
+                return (1 if (high_budget or low_budget) else 0, 900)
+            in_band = bp["mealMin"] <= price <= bp["mealMax"]
+            gap = abs(price - bp["mealTarget"])
+            return (0 if in_band else 1, gap * (6 if high_budget else 4))
 
         def lunch_score(p: Place):
             if len(attrs) >= 2:
@@ -863,10 +1013,10 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
                 detour = metres_between(attrs[0].gcj, p.gcj) + metres_between(p.gcj, attrs[1].gcj) - base
             else:
                 detour = metres_between(attrs[0].gcj, p.gcj)
-            rag = get_rag_engine()
             rec_bonus = 150 if rag.is_recommended_dining(p.name) else 0
             fb_penalty = rag.negative_feedback_penalty(p.name)
-            return (p.id in used_foods, detour + fb_penalty - (p.rating or 0) * 80 - rec_bonus)
+            band_miss, price_pen = _meal_price_fit(p)
+            return (p.id in used_foods, band_miss, detour + price_pen + fb_penalty - (p.rating or 0) * 80 - rec_bonus)
 
         def dinner_score(p: Place, lunch: Place | None):
             end_anchor = attrs[-1].gcj
@@ -876,10 +1026,10 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
             else:
                 detour = metres_between(end_anchor, p.gcj)
             too_close = bool(lunch and metres_between(p.gcj, lunch.gcj) < _MIN_MEAL_SPACING_M)
-            rag = get_rag_engine()
             rec_bonus = 150 if rag.is_recommended_dining(p.name) else 0
             fb_penalty = rag.negative_feedback_penalty(p.name)
-            return (p.id in used_foods, too_close, detour + fb_penalty - (p.rating or 0) * 80 - rec_bonus)
+            band_miss, price_pen = _meal_price_fit(p)
+            return (p.id in used_foods, too_close, band_miss, detour + price_pen + fb_penalty - (p.rating or 0) * 80 - rec_bonus)
 
         chosen_meals: list[Place] = []
         if unique_food:
@@ -911,6 +1061,8 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
 async def schedule_agent(client, request, places, weather, guides, origin=None):
     trip_dates = [request.startDate + timedelta(days=offset) for offset in range(request.days)]
 
+    bp = infer_budget_profile(request)
+
     def attraction_summary(place):
         item = {
             "id": place.id,
@@ -919,6 +1071,7 @@ async def schedule_agent(client, request, places, weather, guides, origin=None):
             "zone": place.zoneLabel or place.zone,
             "isSuburb": place.isSuburb,
             "venue": place.venue,
+            "ticketPrice": place.estimatedCost,
         }
         closed_days = [day.isoformat() for day in trip_dates if opening_windows(place, day) == []]
         if closed_days:
@@ -935,12 +1088,15 @@ async def schedule_agent(client, request, places, weather, guides, origin=None):
         '你是行程编排 Agent。输出 JSON：{"days":[{"theme":"每日主题","attractions":["景点POI id"]}]}。'
         "天数与请求一致；**同一天必须优先选择相同 zone 片区的景点**，严格避免跨江往返，"
         "切勿将远郊景点（isSuburb=true）与主城片区混排在同一天（每天 2–3 个不重复景点，轻松节奏 1–2 个）。"
+        "按 budgetTier 匹配体验档次：经济档优先免费景点（ticketPrice=0），品质/奢享档优先纳入标杆收费景区或演艺体验。"
         "降雨/雪日优先室内（venue=indoor），避开 closedDays 闭馆日，遵守 userMemories 中的个人偏好。只引用提供的景点 id。"
     )
     payload = {
         "city": request.city,
         "days": request.days,
         "pace": request.pace,
+        "budget": request.budget,
+        "budgetTier": bp["label"],
         "preferences": request.preferences,
         "weather": [{"date": w.get("date"), "label": w.get("label"), "severe": w.get("severe")} for w in weather.values()],
         "attractions": attractions_payload,
@@ -1410,6 +1566,12 @@ def verify(request, days, legs, weather, budget, quotes):
                 issue("sold_out", "blocking", f"{place.name}暂无可用库存。", index, place)
             if quote and quote.reservationRequired:
                 issue("reservation", "advisory", f"{place.name}需要预约。", index, place)
+            elif place.category == "attraction" and place.reservationPolicy == "required_ahead":
+                issue("reservation", "advisory", f"{place.name}须提前实名预约，请尽早通过官方渠道办理。", index, place)
+            elif place.category == "attraction" and place.reservationPolicy == "recommended":
+                issue("reservation", "advisory", f"{place.name}建议提前预约以免现场排队。", index, place)
+            elif place.category == "attraction" and place.reservationPolicy == "none":
+                pass  # Officially verified free/no-reservation venue
             elif place.category in {"attraction", "hotel"} and (not quote or quote.reservationRequired is None or quote.available is None):
                 issue("inventory_unknown", "unverified", f"{place.name}的预约要求或库存尚待核实。", index, place)
             schedule.append({"id": place.id, "start": position if trusted_time else None,
