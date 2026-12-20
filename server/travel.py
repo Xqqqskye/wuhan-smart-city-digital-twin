@@ -16,8 +16,9 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from server.rag import ZONE_LABELS, get_rag_engine, infer_wuhan_zone
 from server.state_graph import END, SQLiteCheckpointer, StateGraph
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env.local")
@@ -64,6 +65,11 @@ async def lifespan(_app: FastAPI):
         limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
     )
     try:
+        try:
+            stats = await get_rag_engine().sync_files(shared_http_client)
+            logger.info("RAG knowledge base synced: %s", stats)
+        except Exception as exc:
+            logger.warning("RAG warmup skipped: %r", exc)
         yield
     finally:
         await shared_http_client.aclose()
@@ -141,6 +147,17 @@ class Place(BaseModel):
     estimatedCost: Money | None = None
     rating: float | None = Field(default=None, ge=0, le=5)
     typecode: str = Field(default="", max_length=20)
+    zone: str = Field(default="", max_length=40)
+    zoneLabel: str = Field(default="", max_length=40)
+    isSuburb: bool = False
+    subType: str = Field(default="", max_length=40)
+    signatureItems: str = Field(default="", max_length=240)
+    reservationPolicy: str = Field(default="", max_length=24)
+    reservationRequired: bool | None = None
+    verifiedAt: str = Field(default="", max_length=20)
+    sourceTier: str = Field(default="", max_length=20)
+    knowledgeNote: str = Field(default="", max_length=240)
+    knowledgeUrl: str = Field(default="", max_length=500)
 
 
 class Day(BaseModel):
@@ -187,6 +204,13 @@ class ModelSchedule(BaseModel):
 class AttractionDay(BaseModel):
     theme: str = Field(default="", max_length=60)
     attractions: list[str] = Field(min_length=1, max_length=3)
+
+    @field_validator("attractions", mode="before")
+    @classmethod
+    def clamp_attractions(cls, value):
+        if isinstance(value, list) and len(value) > 3:
+            return value[:3]
+        return value
 
 
 class AttractionSchedule(BaseModel):
@@ -344,6 +368,8 @@ def _is_dining_suitable(place: Place, allow_casual: bool = False) -> bool:
             return False
         if _CASUAL_FOOD_RE.search(name):
             return False
+        if get_rag_engine().is_known_non_meal(name):
+            return False
     return True
 
 
@@ -398,22 +424,81 @@ def _parse_pois(data, city, category):
             today = business.get("opentime_today")
             week = business.get("opentime_week")
             raw_type = str(item.get("type") or "")
+            gcj = tuple(map(float, item["location"].split(",")))
+            district = str(item.get("adname") or "")
+            city_name = str(item.get("cityname") or city)
+            venue = classify_venue(item["name"], raw_type)
             estimated_cost = _parse_positive_float(business.get("cost"), max_value=100000.0)
-            if (category or "attraction") == "attraction" and estimated_cost is None:
+            fact = get_rag_engine().lookup_place_fact(item["name"], city)
+            reservation_policy = ""
+            reservation_required = None
+            verified_at = ""
+            source_tier = ""
+            knowledge_note = ""
+            knowledge_url = ""
+            zone = ""
+            is_suburb = False
+            sub_type = ""
+            signature_items = ""
+            duration = None
+            hours_today_str = today[:240] if isinstance(today, str) else ""
+            hours_week_str = week[:300] if isinstance(week, str) else ""
+            resolved_cat = category or "attraction"
+            if fact:
+                if estimated_cost is None and fact.get("ticketPrice") is not None:
+                    # Attractions accept 0 (free); food/hotel accept > 0 real benchmark prices
+                    if resolved_cat == "attraction" or float(fact["ticketPrice"]) > 0:
+                        estimated_cost = float(fact["ticketPrice"])
+                if venue == "unknown" and fact.get("venue") in {"indoor", "outdoor"}:
+                    venue = fact["venue"]
+                reservation_policy = str(fact.get("reservationPolicy") or "")[:24]
+                if reservation_policy:
+                    reservation_required = reservation_policy == "required_ahead"
+                if not hours_week_str and not hours_today_str:
+                    if fact.get("openHours"):
+                        hours_week_str = str(fact["openHours"])[:300]
+                    elif fact.get("closedWeekdays") == [0]:
+                        hours_week_str = "周一闭馆"
+                if resolved_cat == "attraction" and fact.get("recommendDurationMins"):
+                    duration = max(15, min(360, int(fact["recommendDurationMins"])))
+                zone = str(fact.get("zone") or "")
+                is_suburb = bool(fact.get("isSuburb"))
+                sub_type = str(fact.get("subType") or "")[:40]
+                signature_items = str(fact.get("signatureItems") or "")[:240]
+                verified_at = str(fact.get("verifiedAt") or "")[:20]
+                source_tier = str(fact.get("sourceTier") or "")[:20]
+                knowledge_note = str(fact.get("summary") or "")[:240]
+                knowledge_url = str(fact.get("sourceUrl") or "")[:500]
+            if not zone and "武汉" in city_name:
+                zone, is_suburb = infer_wuhan_zone(district, gcj[0], gcj[1], item["name"])
+            zone_label = ZONE_LABELS.get(zone, "")
+            if resolved_cat == "attraction" and estimated_cost is None:
                 if _is_likely_free_attraction(item["name"], raw_type, typecode_str):
                     estimated_cost = 0.0
             rating = _parse_positive_float(business.get("rating"), max_value=5.0)
             place = Place(id=item["id"], name=item["name"], address=str(item.get("address") or "")[:200],
-                          category=category or "attraction", gcj=tuple(map(float, item["location"].split(","))),
-                          district=str(item.get("adname") or ""), city=str(item.get("cityname") or city),
+                          category=resolved_cat, gcj=gcj,
+                          district=district, city=city_name,
                           cityCode=str(item.get("citycode") or "")[:10],
-                          venue=classify_venue(item["name"], raw_type),
-                          hoursToday=today[:240] if isinstance(today, str) else "",
-                          hoursWeek=week[:300] if isinstance(week, str) else "",
-                          hoursDate=today_in_china() if isinstance(today, str) and today.strip() else None,
+                          venue=venue,
+                          hoursToday=hours_today_str,
+                          hoursWeek=hours_week_str,
+                          hoursDate=today_in_china() if hours_today_str.strip() else None,
+                          duration=duration,
                           estimatedCost=estimated_cost,
                           rating=rating,
-                          typecode=typecode_str[:20])
+                          typecode=typecode_str[:20],
+                          zone=zone[:40],
+                          zoneLabel=zone_label[:40],
+                          isSuburb=is_suburb,
+                          subType=sub_type,
+                          signatureItems=signature_items,
+                          reservationPolicy=reservation_policy,
+                          reservationRequired=reservation_required,
+                          verifiedAt=verified_at,
+                          sourceTier=source_tier,
+                          knowledgeNote=knowledge_note,
+                          knowledgeUrl=knowledge_url)
             places[place.id] = place
         except (KeyError, TypeError, ValueError):
             continue
@@ -513,33 +598,44 @@ async def ask_qwen(client, prompt, payload, schema, retries=1):
 
 
 def guide_context(request):
-    path = os.getenv("TRAVEL_GUIDE_FILE")
-    if not path:
+    """Sync compatibility wrapper using local SQLite FTS5 BM25 knowledge search."""
+    rag = get_rag_engine()
+    rag.ensure_loaded_sync()
+    query = f"{request.city} {request.preferences or '历史文化 景点 美食 路线'}"
+    city_key = request.city.removesuffix("市")
+    ids = rag._bm25_search(query, city_key, None, None, limit=4)
+    if not ids:
         return []
-    try:
-        source_file = Path(path)
-        if source_file.stat().st_size > 2_000_000:
-            return []
-        records = json.loads(source_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(records, list):
-        return []
-    city = request.city.removesuffix("市")
-    cjk_runs = re.findall(r"[\u4e00-\u9fff]{2,}", request.preferences)
-    words = {run[i:i + 2] for run in cjk_runs for i in range(len(run) - 1)}
-    words.update(token.lower() for token in re.findall(r"[a-zA-Z0-9]{2,}", request.preferences))
-    entries = []
-    for item in records[:1000]:
-        if not isinstance(item, dict) or str(item.get("city", "")).removesuffix("市") != city:
-            continue
-        title, content, url = (str(item.get(key, "")) for key in ("title", "text", "url"))
-        if title and content and url.startswith("https://"):
-            haystack = (title + content).lower()
-            entries.append((sum(word in haystack for word in words), {
-                "title": title[:100], "text": content[:300], "url": url[:500],
-            }))
-    return [item for _, item in sorted(entries, key=lambda pair: -pair[0])[:4]]
+    placeholders = ",".join("?" for _ in ids)
+    with rag._lock:
+        rows = {
+            row["id"]: row
+            for row in rag._conn.execute(
+                f"SELECT id, title, text, source_url, domain, source_tier, verified_at FROM knowledge_chunks WHERE id IN ({placeholders})",
+                ids,
+            ).fetchall()
+        }
+    return [
+        {"title": rows[i]["title"][:100], "text": rows[i]["text"][:300], "url": rows[i]["source_url"][:500],
+         "category": rows[i]["domain"], "sourceTier": rows[i]["source_tier"],
+         "verifiedAt": rows[i]["verified_at"], "mode": "keyword_only"}
+        for i in ids if i in rows
+    ]
+
+
+async def rag_guide_context(client, request, top_k=5):
+    """Spatial-temporal hybrid BM25 + vector RRF search against the 5-table RAG store."""
+    query_parts = [request.city, request.preferences or "景点 门票 预约 餐饮 路线"]
+    if request.pace == "relaxed":
+        query_parts.append("轻松 少走路")
+    query = " ".join(p for p in query_parts if p).strip()
+    return await get_rag_engine().search(
+        query,
+        request.city,
+        target_date=request.startDate.isoformat(),
+        top_k=top_k,
+        client=client,
+    )
 
 
 def excluded(place, request):
@@ -591,6 +687,12 @@ async def destination_agent(client, request, guides):
                     )[:limits[category]]
     result = {kind: [place for place in group if not excluded(place, request)] for kind, group in candidates.items()}
     result["food"] = _filter_food_candidates(result["food"], request)
+    # Exclude far-suburb attractions (e.g. Huangpi Mulan) unless the user explicitly requested them
+    wants_suburb = bool(re.search(r"木兰|黄陂|郊区|远郊|生态|山水|度假|盘龙城|自驾|花乡|农家", request.preferences or ""))
+    if not wants_suburb and request.transport != "driving":
+        urban = [p for p in result["attraction"] if not p.isSuburb]
+        if len(urban) >= max(4, request.days * 2):
+            result["attraction"] = urban
     return result
 
 
@@ -761,7 +863,10 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
                 detour = metres_between(attrs[0].gcj, p.gcj) + metres_between(p.gcj, attrs[1].gcj) - base
             else:
                 detour = metres_between(attrs[0].gcj, p.gcj)
-            return (p.id in used_foods, detour - (p.rating or 0) * 80)
+            rag = get_rag_engine()
+            rec_bonus = 150 if rag.is_recommended_dining(p.name) else 0
+            fb_penalty = rag.negative_feedback_penalty(p.name)
+            return (p.id in used_foods, detour + fb_penalty - (p.rating or 0) * 80 - rec_bonus)
 
         def dinner_score(p: Place, lunch: Place | None):
             end_anchor = attrs[-1].gcj
@@ -771,7 +876,10 @@ async def _attach_nearby_meals_and_hotels(client, request, day_plans: list[Attra
             else:
                 detour = metres_between(end_anchor, p.gcj)
             too_close = bool(lunch and metres_between(p.gcj, lunch.gcj) < _MIN_MEAL_SPACING_M)
-            return (p.id in used_foods, too_close, detour - (p.rating or 0) * 80)
+            rag = get_rag_engine()
+            rec_bonus = 150 if rag.is_recommended_dining(p.name) else 0
+            fb_penalty = rag.negative_feedback_penalty(p.name)
+            return (p.id in used_foods, too_close, detour + fb_penalty - (p.rating or 0) * 80 - rec_bonus)
 
         chosen_meals: list[Place] = []
         if unique_food:
@@ -804,7 +912,14 @@ async def schedule_agent(client, request, places, weather, guides, origin=None):
     trip_dates = [request.startDate + timedelta(days=offset) for offset in range(request.days)]
 
     def attraction_summary(place):
-        item = {"id": place.id, "name": place.name, "district": place.district, "venue": place.venue}
+        item = {
+            "id": place.id,
+            "name": place.name,
+            "district": place.district,
+            "zone": place.zoneLabel or place.zone,
+            "isSuburb": place.isSuburb,
+            "venue": place.venue,
+        }
         closed_days = [day.isoformat() for day in trip_dates if opening_windows(place, day) == []]
         if closed_days:
             item["closedDays"] = closed_days
@@ -813,10 +928,14 @@ async def schedule_agent(client, request, places, weather, guides, origin=None):
     # Phase 1: send ONLY compact attractions (~65% fewer tokens -> ~3x faster LLM response)
     by_id = {place.id: place for group in places.values() for place in group}
     attractions_payload = [attraction_summary(place) for place in places["attraction"]]
+    user_memories = await get_rag_engine().recall_user_memories(
+        f"{request.city} {request.preferences}", city=request.city, top_k=4, client=client
+    )
     system_prompt = (
         '你是行程编排 Agent。输出 JSON：{"days":[{"theme":"每日主题","attractions":["景点POI id"]}]}。'
-        "天数与请求一致；按同行政区/同片区聚合成每日核心景点（每天 2–3 个不重复景点，轻松节奏 1–2 个），"
-        "降雨日优先室内（venue=indoor），避开 closedDays 闭馆日。只引用提供的景点 id。"
+        "天数与请求一致；**同一天必须优先选择相同 zone 片区的景点**，严格避免跨江往返，"
+        "切勿将远郊景点（isSuburb=true）与主城片区混排在同一天（每天 2–3 个不重复景点，轻松节奏 1–2 个）。"
+        "降雨/雪日优先室内（venue=indoor），避开 closedDays 闭馆日，遵守 userMemories 中的个人偏好。只引用提供的景点 id。"
     )
     payload = {
         "city": request.city,
@@ -825,7 +944,8 @@ async def schedule_agent(client, request, places, weather, guides, origin=None):
         "preferences": request.preferences,
         "weather": [{"date": w.get("date"), "label": w.get("label"), "severe": w.get("severe")} for w in weather.values()],
         "attractions": attractions_payload,
-        "guides": [{"title": g["title"], "text": g["text"][:140]} for g in guides[:2]],
+        "guides": [{"title": g["title"], "text": g["text"][:150], "zone": g.get("zoneLabel", "")} for g in guides[:3]],
+        "userMemories": [f"[{m['kind']}] {m['content']}" for m in user_memories],
     }
     model = await ask_qwen(client, system_prompt, payload, AttractionSchedule)
     if model:
@@ -1637,7 +1757,7 @@ def build_travel_graph(client, cp: SQLiteCheckpointer | None) -> StateGraph:
 
     async def research_and_context_node(gstate: dict):
         request = TravelRequest.model_validate(gstate["request"])
-        guides = guide_context(request)
+        guides = await rag_guide_context(client, request, top_k=5)
         try:
             places, weather = await asyncio.gather(
                 destination_agent(client, request, guides),
@@ -1677,7 +1797,9 @@ def build_travel_graph(client, cp: SQLiteCheckpointer | None) -> StateGraph:
             candidates=[p for group in places.values() for p in group],
         )
         trace(state, "主管智能体", f"确认 {request.city} · {request.days} 天 · {request.travelers} 人")
-        trace(state, "地点调研智能体", f"收集 {len(state.candidates)} 个高德候选，匹配 {len(guides)} 条已配置攻略")
+        rag_mode = guides[0].get("mode", "keyword_only") if guides else "empty"
+        rag_label = "混合检索(BM25+向量)" if rag_mode == "hybrid" else "BM25关键词检索"
+        trace(state, "地点调研智能体", f"收集 {len(state.candidates)} 个高德候选，本地知识库（{rag_label}）命中 {len(guides)} 条")
         trace(state, "环境智能体", f"查询天气，当前取得 {len(weather)} 天预报")
         trace(state, "行程规划智能体", f"{method}安排每日主题和核心地点")
         return _serialize_workflow_state(state, method=method, phase="draft")
@@ -1956,6 +2078,10 @@ async def replace_stop(revision: ReplaceRequest):
         pinned = [mark for mark in day.pinned if mark != old.id] + [replacement.id]
         state.days[revision.day - 1] = day.model_copy(update={"stops": stops, "pinned": pinned})
         trace(state, "地点调研智能体", f"{old.name}更新为{replacement.name}")
+        get_rag_engine().record_feedback(
+            old.name, "replace_stop", poi_id=old.id, city=state.request.city,
+            payload={"replacedWith": replacement.name, "category": old.category},
+        )
         if not revision.confirmed:
             cp = get_checkpointer()
             state.days = carry_departures(state.days)
@@ -2163,6 +2289,131 @@ async def draft_stream(request: TravelRequest):
     return _stream_graph_response(run)
 
 
+class RagSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=240)
+    city: str = Field(default="武汉市", max_length=40)
+    domain: str | None = Field(default=None, max_length=30)
+    category: str | None = Field(default=None, max_length=30)
+    zone: str | None = Field(default=None, max_length=40)
+    targetDate: str | None = Field(default=None, max_length=20)
+    userId: str = Field(default="default", max_length=64)
+    topK: int = Field(default=5, ge=1, le=20)
+
+
+class RagIngestRequest(BaseModel):
+    places: list[dict] = Field(default_factory=list, max_length=100)
+    relations: list[dict] = Field(default_factory=list, max_length=200)
+    chunks: list[dict] = Field(default_factory=list, max_length=100)
+    records: list[dict] = Field(default_factory=list, max_length=100)
+
+
+class RagMemoryRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=300)
+    kind: Literal["preference", "avoid", "trip_note"] = "preference"
+    city: str = Field(default="武汉市", max_length=40)
+    userId: str = Field(default="default", max_length=64)
+
+
+class RagFeedbackRequest(BaseModel):
+    poiName: str = Field(min_length=1, max_length=120)
+    action: Literal["delete_stop", "edit_price", "replace_stop", "keep_stop"] = "delete_stop"
+    poiId: str = Field(default="", max_length=80)
+    city: str = Field(default="武汉市", max_length=40)
+    userId: str = Field(default="default", max_length=64)
+    payload: dict = Field(default_factory=dict)
+
+
+@app.get("/api/travel/rag/status")
+async def rag_status():
+    return get_rag_engine().status()
+
+
+@app.post("/api/travel/rag/search")
+async def rag_search(body: RagSearchRequest):
+    rag = get_rag_engine()
+    async with get_http_client() as client:
+        hits, memories = await asyncio.gather(
+            rag.search(
+                body.query, body.city,
+                domain=body.domain or body.category,
+                zone=body.zone,
+                target_date=body.targetDate,
+                top_k=body.topK,
+                client=client,
+            ),
+            rag.recall_user_memories(body.query, user_id=body.userId, city=body.city, top_k=3, client=client),
+        )
+    return {
+        "query": body.query,
+        "city": body.city,
+        "mode": hits[0]["mode"] if hits else "empty",
+        "results": hits,
+        "userMemories": memories,
+    }
+
+
+@app.post("/api/travel/rag/ingest")
+async def rag_ingest(body: RagIngestRequest):
+    merged_chunks = [*body.chunks, *body.records]
+    if not (body.places or body.relations or merged_chunks):
+        raise HTTPException(422, "请至少提供 places、relations 或 chunks 中的一项。")
+    async with get_http_client() as client:
+        stats = await get_rag_engine().ingest_bundle(
+            places=body.places, relations=body.relations, chunks=merged_chunks, client=client
+        )
+    return {"ok": True, **stats, "status": get_rag_engine().status()}
+
+
+@app.post("/api/travel/rag/memory")
+async def rag_add_memory(body: RagMemoryRequest):
+    async with get_http_client() as client:
+        item = await get_rag_engine().add_user_memory(
+            body.content, user_id=body.userId, city=body.city, kind=body.kind, client=client
+        )
+    return {"ok": True, "memory": item}
+
+
+@app.get("/api/travel/rag/memory")
+async def rag_get_memory(
+    query: str = Query(default="", max_length=200),
+    city: str = Query(default="武汉市", max_length=40),
+    userId: str = Query(default="default", max_length=64),
+    topK: int = Query(default=5, ge=1, le=20),
+):
+    async with get_http_client() as client:
+        items = await get_rag_engine().recall_user_memories(query, user_id=userId, city=city, top_k=topK, client=client)
+    return {"userId": userId, "city": city, "memories": items}
+
+
+class RagNearbyRequest(BaseModel):
+    lng: float = Field(ge=-180, le=180)
+    lat: float = Field(ge=-90, le=90)
+    city: str = Field(default="武汉市", max_length=40)
+    category: Literal["attraction", "food", "hotel"] = "food"
+    radiusM: int = Field(default=2000, ge=100, le=20000)
+    zone: str | None = Field(default=None, max_length=40)
+    query: str = Field(default="", max_length=100)
+    limit: int = Field(default=8, ge=1, le=30)
+
+
+@app.post("/api/travel/rag/nearby")
+async def rag_nearby(body: RagNearbyRequest):
+    items = get_rag_engine().search_nearby_places(
+        body.lng, body.lat,
+        city=body.city, category=body.category, radius_m=body.radiusM,
+        zone=body.zone, query=body.query, limit=body.limit,
+    )
+    return {"city": body.city, "category": body.category, "count": len(items), "results": items}
+
+
+@app.post("/api/travel/rag/feedback")
+async def rag_feedback(body: RagFeedbackRequest):
+    rec = get_rag_engine().record_feedback(
+        body.poiName, body.action, poi_id=body.poiId, city=body.city, user_id=body.userId, payload=body.payload
+    )
+    return {"ok": True, "feedback": rec}
+
+
 @app.post("/api/travel/confirm/stream")
 async def confirm_stream(revision: Revision):
     state, method = restore_state(revision)
@@ -2196,3 +2447,128 @@ async def confirm_stream(revision: Revision):
             )
 
     return _stream_graph_response(run)
+
+
+class RagSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=240)
+    city: str = Field(default="武汉市", max_length=40)
+    domain: str | None = Field(default=None, max_length=30)
+    category: str | None = Field(default=None, max_length=30)
+    zone: str | None = Field(default=None, max_length=40)
+    targetDate: str | None = Field(default=None, max_length=20)
+    userId: str = Field(default="default", max_length=64)
+    topK: int = Field(default=5, ge=1, le=20)
+
+
+class RagIngestRequest(BaseModel):
+    places: list[dict] = Field(default_factory=list, max_length=100)
+    relations: list[dict] = Field(default_factory=list, max_length=200)
+    chunks: list[dict] = Field(default_factory=list, max_length=100)
+    records: list[dict] = Field(default_factory=list, max_length=100)
+
+
+class RagMemoryRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=300)
+    kind: Literal["preference", "avoid", "trip_note"] = "preference"
+    city: str = Field(default="武汉市", max_length=40)
+    userId: str = Field(default="default", max_length=64)
+
+
+class RagFeedbackRequest(BaseModel):
+    poiName: str = Field(min_length=1, max_length=120)
+    action: Literal["delete_stop", "edit_price", "replace_stop", "keep_stop"] = "delete_stop"
+    poiId: str = Field(default="", max_length=80)
+    city: str = Field(default="武汉市", max_length=40)
+    userId: str = Field(default="default", max_length=64)
+    payload: dict = Field(default_factory=dict)
+
+
+@app.get("/api/travel/rag/status")
+async def rag_status():
+    return get_rag_engine().status()
+
+
+@app.post("/api/travel/rag/search")
+async def rag_search(body: RagSearchRequest):
+    rag = get_rag_engine()
+    async with get_http_client() as client:
+        hits, memories = await asyncio.gather(
+            rag.search(
+                body.query, body.city,
+                domain=body.domain or body.category,
+                zone=body.zone,
+                target_date=body.targetDate,
+                top_k=body.topK,
+                client=client,
+            ),
+            rag.recall_user_memories(body.query, user_id=body.userId, city=body.city, top_k=3, client=client),
+        )
+    return {
+        "query": body.query,
+        "city": body.city,
+        "mode": hits[0]["mode"] if hits else "empty",
+        "results": hits,
+        "userMemories": memories,
+    }
+
+
+@app.post("/api/travel/rag/ingest")
+async def rag_ingest(body: RagIngestRequest):
+    merged_chunks = [*body.chunks, *body.records]
+    if not (body.places or body.relations or merged_chunks):
+        raise HTTPException(422, "请至少提供 places、relations 或 chunks 中的一项。")
+    async with get_http_client() as client:
+        stats = await get_rag_engine().ingest_bundle(
+            places=body.places, relations=body.relations, chunks=merged_chunks, client=client
+        )
+    return {"ok": True, **stats, "status": get_rag_engine().status()}
+
+
+@app.post("/api/travel/rag/memory")
+async def rag_add_memory(body: RagMemoryRequest):
+    async with get_http_client() as client:
+        item = await get_rag_engine().add_user_memory(
+            body.content, user_id=body.userId, city=body.city, kind=body.kind, client=client
+        )
+    return {"ok": True, "memory": item}
+
+
+@app.get("/api/travel/rag/memory")
+async def rag_get_memory(
+    query: str = Query(default="", max_length=200),
+    city: str = Query(default="武汉市", max_length=40),
+    userId: str = Query(default="default", max_length=64),
+    topK: int = Query(default=5, ge=1, le=20),
+):
+    async with get_http_client() as client:
+        items = await get_rag_engine().recall_user_memories(query, user_id=userId, city=city, top_k=topK, client=client)
+    return {"userId": userId, "city": city, "memories": items}
+
+
+class RagNearbyRequest(BaseModel):
+    lng: float = Field(ge=-180, le=180)
+    lat: float = Field(ge=-90, le=90)
+    city: str = Field(default="武汉市", max_length=40)
+    category: Literal["attraction", "food", "hotel"] = "food"
+    radiusM: int = Field(default=2000, ge=100, le=20000)
+    zone: str | None = Field(default=None, max_length=40)
+    query: str = Field(default="", max_length=100)
+    limit: int = Field(default=8, ge=1, le=30)
+
+
+@app.post("/api/travel/rag/nearby")
+async def rag_nearby(body: RagNearbyRequest):
+    items = get_rag_engine().search_nearby_places(
+        body.lng, body.lat,
+        city=body.city, category=body.category, radius_m=body.radiusM,
+        zone=body.zone, query=body.query, limit=body.limit,
+    )
+    return {"city": body.city, "category": body.category, "count": len(items), "results": items}
+
+
+@app.post("/api/travel/rag/feedback")
+async def rag_feedback(body: RagFeedbackRequest):
+    rec = get_rag_engine().record_feedback(
+        body.poiName, body.action, poi_id=body.poiId, city=body.city, user_id=body.userId, payload=body.payload
+    )
+    return {"ok": True, "feedback": rec}

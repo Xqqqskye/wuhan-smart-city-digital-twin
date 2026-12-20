@@ -288,12 +288,15 @@ class ItineraryChecks(unittest.TestCase):
              "typecode": "110202", "type": "风景名胜;国家级景点", "business": {}},
             {"id": "a4", "name": "长春观", "address": "", "location": "114.32,30.54",
              "typecode": "110205", "type": "风景名胜;寺庙道观", "business": {}},
+            {"id": "a5", "name": "未知主题乐园", "address": "", "location": "114.35,30.55",
+             "typecode": "110202", "type": "风景名胜;游乐园", "business": {}},
         ]}
         parsed = {p.id: p for p in _parse_pois(raw, "武汉市", "attraction")}
         self.assertEqual(parsed["a1"].estimatedCost, 0.0)
         self.assertEqual(parsed["a2"].estimatedCost, 0.0)
-        self.assertIsNone(parsed["a3"].estimatedCost)
-        self.assertIsNone(parsed["a4"].estimatedCost)
+        self.assertEqual(parsed["a3"].estimatedCost, 70.0)
+        self.assertEqual(parsed["a4"].estimatedCost, 10.0)
+        self.assertIsNone(parsed["a5"].estimatedCost)
 
     def test_budget_scales_hotel_by_room_count_and_uses_hotel_tier(self):
         hotel = place("h1", "江景酒店", category="hotel")

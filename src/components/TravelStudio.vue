@@ -293,6 +293,18 @@ function moveStop(index: number, direction: number) {
   revise(stops, true, [stops[index].id, stops[target].id]);
 }
 
+function removeStop(index: number, stop: Place) {
+  if (!currentDay.value) return;
+  revise(currentDay.value.stops.filter((_, i) => i !== index));
+  travelApi('rag/feedback', {
+    poiName: stop.name,
+    poiId: stop.id,
+    action: 'delete_stop',
+    city: scope.value?.city || form.city || '武汉市',
+    payload: { category: stop.category },
+  }).catch(() => {});
+}
+
 function changeCost(index: number, event: Event) {
   const input = event.target as HTMLInputElement;
   const cost = input.value === '' ? null : input.valueAsNumber;
@@ -428,7 +440,11 @@ onBeforeUnmount(() => {
         <details class="review-panel">
           <summary>智能体执行记录</summary>
           <ul><li v-for="(step, i) in plan.trace" :key="i"><strong>{{ step.role }}</strong> {{ step.detail }}</li></ul>
-          <ul v-if="plan.guides.length"><li v-for="guide in plan.guides" :key="guide.url"><a :href="guide.url" target="_blank" rel="noopener noreferrer">{{ guide.title }}</a></li></ul>
+          <ul v-if="plan.guides.length"><li v-for="guide in plan.guides" :key="guide.url + guide.title">
+            <a v-if="guide.url" :href="guide.url" target="_blank" rel="noopener noreferrer">{{ guide.title }}</a>
+            <span v-else>{{ guide.title }}</span>
+            <small v-if="guide.mode" class="guide-badge">{{ guide.mode === 'hybrid' ? '混合检索' : 'BM25' }}</small>
+          </li></ul>
         </details>
         <details v-if="plan.checkpoints?.length" class="review-panel">
           <summary>状态图检查点 · {{ plan.checkpoints.length }} 个快照</summary>
@@ -468,8 +484,11 @@ onBeforeUnmount(() => {
           <li v-for="(stop, index) in currentDay.stops" :key="stop.id">
             <span class="stop-number">{{ index + 1 }}</span>
             <div class="stop-body">
-              <span class="stop-category">{{ categories[stop.category] }}<template v-if="index < currentDay.locked"> · 已完成</template><template v-else-if="currentDay.pinned?.includes(stop.id)"> · 手动保留</template></span>
+              <span class="stop-category">{{ categories[stop.category] }}<template v-if="stop.subType"> · {{ stop.subType }}</template><template v-if="stop.zoneLabel"> · {{ stop.zoneLabel }}</template><template v-if="index < currentDay.locked"> · 已完成</template><template v-else-if="currentDay.pinned?.includes(stop.id)"> · 手动保留</template></span>
               <strong>{{ stop.name }}</strong><small v-if="stop.address">{{ stop.address }}</small>
+              <small v-if="stop.signatureItems" class="rag-tip">{{ stop.category === 'food' ? '招牌：' : '特色：' }}{{ stop.signatureItems.slice(0, 60) }}</small>
+              <small v-if="stop.reservationPolicy === 'required_ahead' || stop.reservationRequired" class="rag-tip">须提前预约<template v-if="stop.knowledgeUrl"> · <a :href="stop.knowledgeUrl" target="_blank" rel="noopener noreferrer">官方参考</a></template></small>
+              <small v-else-if="stop.reservationPolicy === 'recommended'" class="rag-tip">建议预约<template v-if="stop.knowledgeUrl"> · <a :href="stop.knowledgeUrl" target="_blank" rel="noopener noreferrer">参考来源</a></template></small>
               <small v-if="currentDay.timing?.[index]?.start != null">计划 {{ formatClock(currentDay.timing[index].start!) }}–{{ formatClock(currentDay.timing[index].end!) }}</small>
               <label>{{ stop.category === 'hotel' ? '每晚房价' : '单人费用' }}
                 <input :value="stop.cost" :placeholder="String(currentDay.timing?.[index]?.quote ?? stop.estimatedCost ?? (stop.category === 'hotel' && plan.budget?.hotelTierCost ? plan.budget.hotelTierCost : unitCosts[stop.category]))" type="number" min="0" max="100000" step=".01" :disabled="busy" :aria-label="stop.name + (stop.category === 'hotel' ? '每晚房价' : '单人费用')" @change="changeCost(index, $event)"> 元
@@ -483,7 +502,7 @@ onBeforeUnmount(() => {
             <div class="stop-actions">
               <button type="button" class="outline icon" :disabled="busy || index <= currentDay.locked" :aria-label="'上移 ' + stop.name" @click="moveStop(index, -1)">↑</button>
               <button type="button" class="outline icon" :disabled="busy || index < currentDay.locked || index === currentDay.stops.length - 1" :aria-label="'下移 ' + stop.name" @click="moveStop(index, 1)">↓</button>
-              <button type="button" class="outline icon" :disabled="busy || index < currentDay.locked" :aria-label="'删除 ' + stop.name" @click="revise(currentDay.stops.filter((_, i) => i !== index))"><AppIcon name="close" :size="14" /></button>
+              <button type="button" class="outline icon" :disabled="busy || index < currentDay.locked" :aria-label="'删除 ' + stop.name" @click="removeStop(index, stop)"><AppIcon name="close" :size="14" /></button>
             </div>
           </li>
         </ol>
@@ -530,6 +549,8 @@ onBeforeUnmount(() => {
 .draft-card,.review-panel,.delay-form{margin:10px 0;padding:9px;border:1px solid #dce8e2;border-radius:8px;background:#f7fbf9}.draft-card p{margin:6px 0 8px;line-height:1.5}.review-panel summary{font-weight:600;cursor:pointer}.review-panel ul{padding-left:16px;margin:7px 0}.review-panel li{margin:4px 0;line-height:1.5;color:#536e69}.review-panel li[data-severity=blocking]{color:#a13f2a}.review-panel a{color:#08715f}.day-title{margin:10px 0 4px;font-size:14px}.delay-form{display:grid;grid-template-columns:1fr 1fr;gap:7px}.delay-form .wide{grid-column:1/-1}
 .draft-days{display:grid;gap:6px;margin-bottom:9px}.draft-day{display:grid;justify-content:start;text-align:left;gap:3px;overflow-wrap:anywhere}.draft-day small{color:#58726c}.draft-day[aria-pressed=true]{background:#e5f4ec;border-color:#82baaa}
 .checkpoint-list{padding-left:0 !important;list-style:none;display:grid;gap:5px}.checkpoint-list li{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px}.checkpoint-list small{color:#08715f;font-weight:600}.cp-rollback{padding:2px 7px !important;font-size:10px}
+.guide-badge{margin-left:5px;padding:1px 4px;border-radius:4px;background:#e5f4ec;color:#075747;font-size:9px}
+.rag-tip{color:#08715f !important}.rag-tip a{color:#08715f}
 @media(max-width:1150px){.itinerary-studio{left:14px;width:280px}}
 @media(max-width:900px){.itinerary-studio{inset:110px 12px 32px;width:auto}}
 </style>

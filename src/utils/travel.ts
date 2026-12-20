@@ -9,6 +9,10 @@ export type Scope = {
 export type Place = {
   id: string; name: string; address: string; category: Category; gcj: Point; cost: number | null;
   estimatedCost?: number | null; rating?: number | null;
+  zone?: string; zoneLabel?: string; isSuburb?: boolean;
+  subType?: string; signatureItems?: string;
+  reservationPolicy?: string; reservationRequired?: boolean | null;
+  verifiedAt?: string; sourceTier?: string; knowledgeNote?: string; knowledgeUrl?: string;
 };
 export type Leg = { line: Point[]; source: '高德路线' | '直线示意' | '同一地点'; minutes: number | null; metres: number | null; toll: number | null;
   lines?: string[]; transfers?: number | null };
@@ -24,7 +28,7 @@ export type Plan = {
   request?: Scope;
   days: Day[]; method: string; phase: 'draft' | 'confirmed'; status: 'draft' | 'needs_revision' | 'needs_confirmation' | 'verified';
   candidates: Place[]; issues: Check[]; weather: { date: string; label: string; source: string; alerts?: { title: string; url: string }[] }[];
-  guides: { title: string; url: string }[]; trace: { role: string; detail: string }[];
+  guides: { title: string; url: string; mode?: string; category?: string; score?: number }[]; trace: { role: string; detail: string }[];
   repairs: { day: number; reason: string; removed: string[]; added: string[] }[];
   threadId?: string | null; checkpointId?: string | null; graphStatus?: string; nextNode?: string;
   checkpoints?: CheckpointSummary[];
