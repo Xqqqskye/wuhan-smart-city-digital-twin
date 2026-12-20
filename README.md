@@ -195,24 +195,26 @@ pnpm test
 ```text
 .
 ├─ server/
-│  ├─ supervisor_graph.py       # 统一 Python Supervisor StateGraph（1+4+1 核心智能体）
+│  ├─ supervisor_graph.py       # 统一 Python Supervisor StateGraph（1+4+1 核心智能体 + 多轮指代承接）
+│  ├─ spatial.py                # 沿真实路线缓冲区检索、真实路网等时圈与高德 5 通道 TMC 实时城市脉搏
 │  ├─ travel.py                 # FastAPI 主服务 + 多日行程 StateGraph 子图
 │  ├─ state_graph.py            # 自研 StateGraph + SQLite WAL Checkpointer（HITL / 回滚）
 │  ├─ critic.py                 # 共享 Critic：5 维 Rubric、Grounding、通勤约束核验、元认知
-│  ├─ rag.py                    # 5 表 SQLite 时空混合 RAG（FTS5 BM25 + 向量 RRF + 记忆/反馈）
-│  ├─ mcp_server.py             # 标准 Streamable HTTP MCP Server（Tools/Resources/Prompts）
-│  ├─ telemetry.py              # OpenTelemetry + 本地环形 Span 追踪器
+│  ├─ rag.py                    # 5 表 SQLite 时空混合 RAG（FTS5 BM25 + 向量 RRF + 临时/稳定记忆分层 + 负反馈）
+│  ├─ mcp_server.py             # 标准 Streamable HTTP MCP Server（10 Tools / 9 Resources / 1 Prompt）
+│  ├─ telemetry.py              # OpenTelemetry + SQLite 持久化 Span 追踪与 P50/P95/CNY 成本报表
+│  ├─ eval/                     # 消融对照（ablation_eval）、多轮评测（multi_turn_eval）、cost 与 badcase 归因
 │  ├─ gateway.mjs               # 薄 Node.js 边缘网关（静态托管 + 限流 + 反向代理）
 │  ├─ cityGateway.mjs           # 边缘安全中间件、高德 Key 隔离代理、MCP 客户端与联网搜索
 │  ├─ securityAndMetrics.mjs    # Origin/Token 校验、IP 限流、每日配额与运行指标
-│  ├─ eval_agent_platform.py    # 全平台 4-Agent TDAD 离线评测（12 项）
+│  ├─ eval_agent_platform.py    # 全平台 4-Agent TDAD 离线评测（14 项）
 │  ├─ eval_travel.py            # 多日行程专项 TDAD 评测（7 项）
 │  ├─ scripts/import_chinatravel.py  # ChinaTravel-Sandbox 真实数据导入与纠偏脚本
 │  ├─ data/                     # wuhan_knowledge.json（2026 官方核验）+ chinatravel_wuhan.json
-│  └─ test_*.py                 # 44 项后端单元测试
+│  └─ test_*.py                 # 53 项后端单元测试
 ├─ src/
-│  ├─ components/               # QwenAssistant（接地/约束徽章）、SceneViewer3D（批量标点）、TravelStudio 等
-│  ├─ pages/                    # PlatformPage 主工作台
+│  ├─ components/               # QwenAssistant（接地/指代/临时场景徽章）、SceneViewer3D（走廊/等时圈渲染）、BannerBar（实时脉搏）、TravelStudio 等
+│  ├─ pages/                    # PlatformPage 极简主工作台（出行规划 + 空间图层）
 │  └─ utils/                    # 高德代理、城市巡检器、统一记忆、动作互斥与地图工具
 ├─ tests/                       # 27 项 Node 网关与地图单元测试
 ├─ docker-compose.yml           # 一键编排 Travel+Supervisor、MCP、Gateway 与可选 Phoenix 面板

@@ -213,7 +213,7 @@ function toggleCanvas(mode) {
         <AppIcon name="route" :size="15" />出行规划
       </button>
       <button type="button" class="map-tools-toggle" :class="{ active: mapToolsOpen }" :aria-expanded="mapToolsOpen" @click="toggleCanvas('tools')">
-        <AppIcon name="layers" :size="15" />图层与导航
+        <AppIcon name="layers" :size="15" />空间图层
       </button>
     </div>
 

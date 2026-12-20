@@ -39,10 +39,7 @@
 .map-tools-toggle[aria-expanded="true"], .map-tools-toggle:hover { color: var(--trip-green); background: #e7f4ee; }
 
 #app .travel-workspace .map-wrapper .search-container { top: 132px; }
-#app .travel-workspace .map-wrapper .back-button { top: 187px; }
-#app .travel-workspace .map-wrapper .controls { top: 225px; max-height: calc(100% - 265px); }
-#app .travel-workspace .globe-data-panels { top: 140px; left: 20px; right: auto; width: 300px; }
-#app .travel-workspace .panel-switch { top: 125px; left: 20px; right: auto; }
+#app .travel-workspace .map-wrapper .controls { top: 186px; max-height: calc(100dvh - 232px); }
 
 #app .travel-workspace .trip-panel.agent-panel {
   position: absolute;

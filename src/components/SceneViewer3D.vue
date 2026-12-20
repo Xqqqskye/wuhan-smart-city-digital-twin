@@ -3,12 +3,15 @@
     <div id="map" class="map-container"></div>
     <SearchBox v-if="showTools" :isInCityView="isInCityView" :currentCity="selectedCity" @search-location="handleSearch"/>
     <div class="controls" v-if="isInCityView" v-show="showTools">
-      <div class="controls-title"><strong>空间图层与导航</strong><button class="tools-collapse" :aria-label="toolsCollapsed ? '展开面板' : '折叠面板'" :aria-expanded="!toolsCollapsed" @click="toolsCollapsed = !toolsCollapsed"><AppIcon :name="toolsCollapsed ? 'plus' : 'minus'" :size="18" /></button></div>
+      <div class="controls-title"><strong>空间图层</strong><button class="tools-collapse" :aria-label="toolsCollapsed ? '展开面板' : '折叠面板'" :aria-expanded="!toolsCollapsed" @click="toolsCollapsed = !toolsCollapsed"><AppIcon :name="toolsCollapsed ? 'plus' : 'minus'" :size="18" /></button></div>
       <div v-show="!toolsCollapsed" class="tools-content">
         <TrafficCondition ref="trafficConditionRef" :map="map" />
         <MobilityPoiLayer ref="mobilityPoiRef" :map="map" :active="isInCityView" />
-        <RouteNavigator ref="routeNavigatorRef" :map="map" :active="showTools"
-          :show-on-map="!itineraryMapActive" @trip-replaced="emit('trip-replaced')" @route-shown="emit('route-shown')" />
+        <details class="advanced-route-drawer">
+          <summary>多站路径导航（含经停点）</summary>
+          <RouteNavigator ref="routeNavigatorRef" :map="map" :active="showTools"
+            :show-on-map="!itineraryMapActive" @trip-replaced="emit('trip-replaced')" @route-shown="emit('route-shown')" />
+        </details>
       </div>
     </div>
     <Marker v-if="map" ref="markerRef" :map="map" />

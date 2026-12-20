@@ -454,8 +454,8 @@ defineExpose({ setFacilities, getAgentContext });
     </div>
     <p v-if="isLoading" class="poi-status">正在加载当前视野设施… {{ progressText }}</p>
     <p v-else-if="error" class="poi-status error">{{ error }}</p>
-    <p v-else-if="viewportZoom < 10" class="poi-status">放大到街区后自动加载停车场与充电站</p>
-    <p v-else class="poi-status">当前视野已加载 {{ visibleCount }} 个地点{{ capped.parking || capped.charging ? '（放大可查看更多）' : '' }}</p>
+    <p v-else-if="(enabled.parking || enabled.charging) && viewportZoom < 10" class="poi-status">放大到街区后自动加载停车场与充电站</p>
+    <p v-else-if="enabled.parking || enabled.charging" class="poi-status">当前视野已加载 {{ visibleCount }} 个地点{{ capped.parking || capped.charging ? '（放大可查看更多）' : '' }}</p>
     <p class="poi-note">按当前视野加载，点击聚合圆点可展开；可开关设施类别。不包含实时空位或充电枪状态。</p>
   </section>
 </template>

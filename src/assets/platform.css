@@ -65,11 +65,8 @@
 #app .platform-page .search-error { background: #fff8f4; color: #ac593f; font-size: 11px; }
 #app .platform-page .loading-indicator { top: 14px; right: 12px; transform: none; border-color: #0b8e90; border-top-color: transparent; animation: workspace-spin .8s linear infinite; }
 @keyframes workspace-spin { to { transform: rotate(360deg); } }
-#app .platform-page .map-wrapper .back-button { top: 140px; left: 22px; }
-#app .platform-page .back-button button { display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 9px; color: #426673; background: #fffffff2; border: 1px solid #dce6eb; border-radius: 7px; box-shadow: none; font-size: 10px; }
-#app .platform-page .back-button button:hover { color: #087f83; background: #fff; transform: none; }
-#app .platform-page .map-wrapper .controls { top: 180px; left: 20px; width: 300px; max-height: calc(100dvh - 230px); padding: 0; color: var(--ink); background: #fff; border: 1px solid #dce6eb; border-radius: 14px; box-shadow: var(--panel-shadow); scrollbar-width: thin; scrollbar-color: #d6e4e8 transparent; }
-#app .platform-page .controls .controls-title { min-height: 65px; padding: 13px 15px; border-bottom: 1px solid #edf1f3; }
+#app .platform-page .map-wrapper .controls { top: 186px; left: 20px; width: 300px; max-height: calc(100dvh - 232px); padding: 0; color: var(--ink); background: #fff; border: 1px solid #dce6eb; border-radius: 14px; box-shadow: var(--panel-shadow); scrollbar-width: thin; scrollbar-color: #d6e4e8 transparent; }
+#app .platform-page .controls .controls-title { min-height: 46px; padding: 10px 14px; border-bottom: 1px solid #edf1f3; }
 #app .platform-page .controls-title > div { display: flex; flex-direction: column; gap: 5px; }
 #app .platform-page .controls-title small { color: #8c9ea6; font: 8px/1.2 sans-serif; letter-spacing: .14em; }
 #app .platform-page .controls-title strong { color: #274b5c; font-size: 14px; font-weight: 650; }
@@ -95,6 +92,11 @@
 #app .platform-page .poi-status.error { color: #bc694e; }
 #app .platform-page .poi-note { display: none; }
 #app .platform-page .poi-status::after { content: ' · POI 数据'; }
+#app .platform-page .advanced-route-drawer { margin-top: 10px; border: 1px solid #e7eef1; border-radius: 10px; background: #fafcfc; padding: 8px 10px; }
+#app .platform-page .advanced-route-drawer > summary { cursor: pointer; font-size: 11px; font-weight: 600; color: #3a5c68; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+#app .platform-page .advanced-route-drawer > summary::-webkit-details-marker { display: none; }
+#app .platform-page .advanced-route-drawer > summary::after { content: '▸'; color: #7a949e; transition: transform .15s ease; }
+#app .platform-page .advanced-route-drawer[open] > summary::after { transform: rotate(90deg); }
 
 #app .platform-page .route-planner { padding-top: 12px; }
 #app .platform-page .profile-switch { gap: 5px; }
