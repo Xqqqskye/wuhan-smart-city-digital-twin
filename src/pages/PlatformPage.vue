@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, ref } from 'vue';
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import BannerBar from '@/components/BannerBar.vue';
 import SceneViewer3D from '@/components/SceneViewer3D.vue';
@@ -12,28 +12,42 @@ import { executeCityQuery } from '@/utils/cityDataService';
 import '@/assets/platform.css';
 import '@/assets/trip.css';
 
-const EnvironmentPanel = defineAsyncComponent(() => import('@/components/EnvironmentPanel.vue'));
-const TrafficRestriction = defineAsyncComponent(() => import('@/components/TrafficRestriction.vue'));
 const QwenAssistant = defineAsyncComponent(() => import('@/components/QwenAssistant.vue'));
+const AgentTraceDrawer = defineAsyncComponent(() => import('@/components/AgentTraceDrawer.vue'));
 
 const mapViewerRef = ref(null);
 const tripPlannerRef = ref(null);
 const assistantRef = ref(null);
 const itineraryRef = ref(null);
-const canvasMode = ref('none'); // 'none' | 'trip' | 'itinerary' | 'tools'
+const traceDrawerRef = ref(null);
+
+const canvasMode = ref('none'); // 'none' | 'trip' | 'itinerary' | 'tools' | 'traces'
 const itineraryDay = ref(null);
 const itineraryMapActive = ref(false);
 
 const currentMapStyle = ref('standard');
 const enable3D = ref(true);
 const currentCity = ref('武汉市');
-const cityMode = ref(false);
-const panelsVisible = ref(true);
+const cityMode = ref(true);
 const performanceMode = ref(loadPerformanceMode());
 const coordinates = ref([114.3, 30.55]);
+const livePulse = ref(null);
+
 const mapToolsOpen = computed(() => canvasMode.value === 'tools');
 const itineraryOpen = computed(() => canvasMode.value === 'itinerary');
 const tripOpen = computed(() => canvasMode.value === 'trip');
+const tracesOpen = computed(() => canvasMode.value === 'traces');
+
+async function loadLivePulse(refresh = false) {
+  try {
+    const resp = await fetch(`/api/agent/city/pulse${refresh ? '?refresh=true' : ''}`);
+    if (resp.ok) livePulse.value = await resp.json();
+  } catch { /* 离线时保持默认标题 */ }
+}
+
+onMounted(() => {
+  loadLivePulse(false);
+});
 
 function compareTrip(request, signal) {
   return mapViewerRef.value.compareTrip(request, signal);
@@ -52,7 +66,6 @@ function togglePerformanceMode() {
   savePerformanceMode(performanceMode.value);
 }
 
-const viewLabel = computed(() => cityMode.value ? `${currentCity.value} · 城市视图` : '全球态势 · 地球视图');
 const styleNames = {
   'standard-satellite': '新卫星', standard: '标准城市', 'streets-v12': '街道',
   'outdoors-v12': '户外', 'dark-v11': '暗夜', 'light-v11': '浅色',
@@ -73,13 +86,8 @@ function handleToggle3D(enabled) {
 }
 
 function handleCityChanged(city) {
-  const inCity = Boolean(city);
-  cityMode.value = inCity;
+  cityMode.value = Boolean(city);
   if (city) currentCity.value = city;
-  else {
-    itineraryMapActive.value = false;
-    canvasMode.value = 'none';
-  }
 }
 
 function handleViewControl(config) {
@@ -169,6 +177,12 @@ function toggleCanvas(mode) {
   }
   if (mode === 'itinerary') return openItinerary();
   if (mode === 'trip') return openTripCanvas();
+  if (mode === 'traces') {
+    itineraryMapActive.value = false;
+    canvasMode.value = 'traces';
+    traceDrawerRef.value?.refreshAll?.();
+    return;
+  }
   if (!cityMode.value) locateWuhan();
   itineraryMapActive.value = false;
   canvasMode.value = 'tools';
@@ -193,7 +207,7 @@ function toggleCanvas(mode) {
       @request-detail="performanceMode = false; savePerformanceMode(false)"
     />
 
-    <BannerBar :view-label="viewLabel" @home="locateWuhan" />
+    <BannerBar :pulse="livePulse" @home="locateWuhan" @refresh-pulse="loadLivePulse(true)" />
     <TopButtons
       :map-style="currentMapStyle"
       :enable3-d="enable3D"
@@ -212,9 +226,13 @@ function toggleCanvas(mode) {
         <AppIcon name="spark" :size="15" />多日行程
       </button>
       <button type="button" class="map-tools-toggle" :class="{ active: mapToolsOpen }" :aria-expanded="mapToolsOpen" @click="toggleCanvas('tools')">
-        <AppIcon name="layers" :size="15" />地图工具
+        <AppIcon name="layers" :size="15" />图层与导航
+      </button>
+      <button type="button" class="map-tools-toggle" :class="{ active: tracesOpen }" :aria-expanded="tracesOpen" @click="toggleCanvas('traces')">
+        <AppIcon name="bolt" :size="15" />运行追踪
       </button>
     </div>
+
     <TripPlanner
       v-show="tripOpen"
       ref="tripPlannerRef"
@@ -226,6 +244,7 @@ function toggleCanvas(mode) {
       @close="canvasMode = 'none'"
     />
     <TravelStudio v-show="itineraryOpen" ref="itineraryRef" @day="itineraryDay = $event" @close="canvasMode = 'none'" />
+    <AgentTraceDrawer v-if="tracesOpen" ref="traceDrawerRef" @close="canvasMode = 'none'" />
 
     <QwenAssistant
       ref="assistantRef"
@@ -235,24 +254,13 @@ function toggleCanvas(mode) {
       :context-provider="getAgentContext"
       :action-executor="handleAgentAction"
       :query-executor="handleAgentQuery"
+      @message-sent="tracesOpen && setTimeout(() => traceDrawerRef?.refreshAll?.(), 1500)"
     />
 
-    <div v-if="!cityMode && mapToolsOpen" class="panel-switch">
-      <button @click="panelsVisible = !panelsVisible">
-        <span class="switch-dot"></span>{{ panelsVisible ? '隐藏数据面板' : '显示数据面板' }}
-      </button>
-    </div>
-
-    <aside v-if="!cityMode && panelsVisible && mapToolsOpen" class="right-panels globe-data-panels">
-      <EnvironmentPanel :city="currentCity" class="data-panel" />
-      <TrafficRestriction class="data-panel" />
-    </aside>
-
     <div class="system-bar">
-      <span><i class="online"></i> 城市服务已连接</span>
+      <span><i class="online"></i> Supervisor 1+4+1 · 5表 RAG · MCP 在线</span>
       <span>{{ currentStyleName }} · {{ performanceMode ? '流畅模式' : '精细模式' }}</span>
       <span class="coordinates">{{ coordinates[0].toFixed(4) }}° E&nbsp; {{ coordinates[1].toFixed(4) }}° N</span>
-      <span>WUHAN · 城市智能体</span>
     </div>
   </main>
 </template>
@@ -260,13 +268,8 @@ function toggleCanvas(mode) {
 <style scoped>
 .platform-page { position: relative; width: 100vw; height: 100vh; overflow: hidden; color: #ecfaff; background: #06111d; }
 .map-tools-toggle.active { background: #08715f !important; color: #fff !important; border-color: #08715f !important; }
-.right-panels { position: absolute; z-index: 20; top: 78px; right: 20px; width: min(340px,calc(100vw - 40px)); max-height: calc(100vh - 132px); display: flex; flex-direction: column; gap: 10px; overflow-y: auto; scrollbar-width: none; transition: opacity .25s ease; }.right-panels::-webkit-scrollbar { display: none; }
-.data-panel { min-height: 0; width: 100%; }
-.panel-switch { position: absolute; z-index: 40; right: 24px; top: 52px; }
-.panel-switch button { border: 0; color: rgba(226,245,250,.66); background: transparent; font-size: 11px; letter-spacing: .08em; cursor: pointer; }
-.switch-dot { display: inline-block; width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: #62e7ff; box-shadow: 0 0 9px #62e7ff; }
-.system-bar { position: absolute; z-index: 30; left: 0; right: 0; bottom: 0; height: 32px; padding: 0 24px; display: flex; align-items: center; gap: 28px; border-top: 1px solid rgba(101,218,242,.16); color: rgba(212,240,247,.45); background: rgba(3,13,22,.96); font: 8px/1 monospace; letter-spacing: .12em; }
+.system-bar { position: absolute; z-index: 30; left: 0; right: 0; bottom: 0; height: 32px; padding: 0 24px; display: flex; align-items: center; gap: 28px; border-top: 1px solid rgba(101,218,242,.16); color: rgba(212,240,247,.55); background: rgba(3,13,22,.96); font: 9px/1 monospace; letter-spacing: .1em; }
 .system-bar .coordinates { margin-left: auto; }.online { display: inline-block; width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: #5df0ac; box-shadow: 0 0 8px #5df0ac; }
-@media (max-width: 900px) { .right-panels { display: none; }.panel-switch { display: none; }.system-bar span:nth-child(2),.system-bar span:nth-child(3),.system-bar span:nth-child(4) { display: none; }.system-bar span:last-child { margin-left: auto; } }
+@media (max-width: 900px) { .system-bar span:nth-child(2),.system-bar span:nth-child(3) { display: none; } }
 @media (max-width: 600px) { .system-bar { padding-inline: 14px; } }
 </style>

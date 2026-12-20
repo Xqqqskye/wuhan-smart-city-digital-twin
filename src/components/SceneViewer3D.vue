@@ -3,30 +3,13 @@
     <div id="map" class="map-container"></div>
     <SearchBox v-if="showTools" :isInCityView="isInCityView" :currentCity="selectedCity" @search-location="handleSearch"/>
     <div class="controls" v-if="isInCityView" v-show="showTools">
-      <div class="controls-title"><strong>路线与绘图</strong><button class="tools-collapse" :aria-label="toolsCollapsed ? '展开工具面板' : '折叠工具面板'" :aria-expanded="!toolsCollapsed" @click="toolsCollapsed = !toolsCollapsed"><AppIcon :name="toolsCollapsed ? 'plus' : 'minus'" :size="18" /></button></div>
+      <div class="controls-title"><strong>空间图层与导航</strong><button class="tools-collapse" :aria-label="toolsCollapsed ? '展开面板' : '折叠面板'" :aria-expanded="!toolsCollapsed" @click="toolsCollapsed = !toolsCollapsed"><AppIcon :name="toolsCollapsed ? 'plus' : 'minus'" :size="18" /></button></div>
       <div v-show="!toolsCollapsed" class="tools-content">
-      <div class="tool-tabs" role="tablist" aria-label="地图工具类型">
-        <button role="tab" :aria-selected="toolTab === 'route'" :class="{ active: toolTab === 'route' }" @click="toolTab = 'route'"><AppIcon name="route" :size="16" />路径导航</button>
-        <button role="tab" :aria-selected="toolTab === 'draw'" :class="{ active: toolTab === 'draw' }" @click="openDrawingTools"><AppIcon name="draw" :size="16" />智能绘图</button>
-      </div>
-      <div v-show="toolTab === 'route'">
         <TrafficCondition ref="trafficConditionRef" :map="map" />
         <MobilityPoiLayer ref="mobilityPoiRef" :map="map" :active="isInCityView" />
-        <RouteNavigator ref="routeNavigatorRef" :map="map" :active="showTools && toolTab === 'route'"
+        <RouteNavigator ref="routeNavigatorRef" :map="map" :active="showTools"
           :show-on-map="!itineraryMapActive" @trip-replaced="emit('trip-replaced')" @route-shown="emit('route-shown')" />
       </div>
-      <MapDrawingTools v-if="drawingToolsMounted" v-show="toolTab === 'draw'" :map="map" :active="showTools && toolTab === 'draw'" />
-      </div>
-    </div>
-    
-    <!-- 探索武汉按钮 (仅在地球视图中显示) -->
-    <div class="start-button" v-if="!isInCityView">
-      <button @click="flyToWuhan" class="control-item"><span>WUHAN · CITY INTELLIGENCE</span><b>开始探索城市 <AppIcon name="arrow" :size="18" /></b></button>
-    </div>
-    
-    <!-- 返回地球按钮 (仅在城市视图中显示) -->
-    <div class="back-button" v-if="isInCityView && showTools">
-      <button @click="backToGlobe" class="control-item"><AppIcon name="globe" :size="16" />返回地球视角</button>
     </div>
     <Marker v-if="map" ref="markerRef" :map="map" />
   </div>
@@ -106,14 +89,8 @@ watch([() => props.itineraryDay, isInCityView], syncItinerary);
 watch(isInCityView, (inCity) => {
   if (inCity) toolsCollapsed.value = false;
 });
-const MapDrawingTools = defineAsyncComponent(() => import('@/components/MapDrawingTools.vue'));
 const MobilityPoiLayer = defineAsyncComponent(() => import('@/components/MobilityPoiLayer.vue'));
 import TrafficCondition from '@/components/TrafficCondition.vue';
-
-const openDrawingTools = () => {
-  drawingToolsMounted.value = true;
-  toolTab.value = 'draw';
-};
 
 async function compareTrip(request, signal) {
   if (!map.value) throw new Error('地图正在加载，请稍后重试');
@@ -572,9 +549,8 @@ async function executeAgentAction(action) {
     case 'open_tool':
       ensureCityMode();
       toolsCollapsed.value = false;
-      if (args.tool === 'draw') openDrawingTools();
-      else toolTab.value = 'route';
-      return { message: `已打开${args.tool === 'draw' ? '智能绘图' : '路径导航'}工具` };
+      toolTab.value = 'route';
+      return { message: '已打开空间图层与导航面板' };
     case 'clear_route':
       toolTab.value = 'route';
       clearSpatialOverlayLayers();
