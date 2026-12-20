@@ -29,6 +29,7 @@ const streamingDraft = ref(null);
 const messageList = ref(null);
 let turnCancelled = false;
 const memory = ref(loadAgentMemory());
+const chatThreadId = ref(`chat-${memory.value.profile.syncId || Date.now()}`);
 const welcomeMessage = { role: 'assistant', content: '你好，我是武汉城市智能体。我能记住你的地点与出行偏好，持续巡检城市数据，也可以拆解多步任务并调用地图或外部服务。' };
 function dedupeProactiveMessages(items = []) {
   const seen = new Map();
@@ -330,7 +331,7 @@ async function send(preset = '') {
     let gatheredSources = [];
     const completed = new Set();
     const turnToolResults = [];
-    let data = await postQwen({ messages: historyMessages(), context: buildAgentContext() });
+    let data = await postQwen({ threadId: chatThreadId.value, messages: historyMessages(), context: buildAgentContext() });
     for (let round = 0; round < 3; round += 1) {
       if (disposed || turnCancelled) return;
       const proposed = Array.isArray(data.actions) ? data.actions : [];
@@ -347,6 +348,8 @@ async function send(preset = '') {
         routeCorridor: data.routeCorridor || null,
         isochroneReachable: data.isochroneReachable || null,
         liveCityPulse: data.liveCityPulse || null,
+        carriedOverEntities: Array.isArray(data.carriedOverEntities) ? data.carriedOverEntities : [],
+        ephemeralTags: Array.isArray(data.ephemeralTags) ? data.ephemeralTags : [],
         graph: data.graph || null,
         plan: Array.isArray(data.plan) ? data.plan : [],
         sources: actions.length ? [] : gatheredSources,
@@ -368,6 +371,7 @@ async function send(preset = '') {
       if (isFinalRound) {
         try {
           const summary = await postQwen({
+            threadId: chatThreadId.value,
             messages: historyMessages(),
             context: buildAgentContext(),
             toolResults: turnToolResults.slice(-8),
@@ -397,6 +401,7 @@ async function send(preset = '') {
         break;
       }
       data = await postQwen({
+        threadId: chatThreadId.value,
         messages: historyMessages(),
         context: buildAgentContext(),
         toolResults: turnToolResults.slice(-8)
@@ -511,6 +516,7 @@ function removeFrequentPlace(name) {
 
 function clearHistory() {
   memory.value = clearAgentConversation(memory.value);
+  chatThreadId.value = `chat-${Date.now()}`;
   messages.value = [welcomeMessage];
   nextTick(scrollToBottom);
 }
@@ -625,6 +631,8 @@ onBeforeUnmount(() => {
               <em v-if="message.routeCorridor" class="spatial-tag">路线走廊 · {{ message.routeCorridor.bufferM }}m</em>
               <em v-if="message.isochroneReachable" class="spatial-tag">等时圈 · {{ message.isochroneReachable.maxMinutes }}分</em>
               <em v-if="message.liveCityPulse?.realtime" class="pulse-tag">实时 TMC 脉搏</em>
+              <em v-if="message.carriedOverEntities?.length" class="coref-tag">指代承接 · {{ message.carriedOverEntities[0] }}</em>
+              <em v-if="message.ephemeralTags?.length" class="ephemeral-tag">临时场景 · {{ message.ephemeralTags[0] }}</em>
               <em v-if="message.commuteAudit?.warnings?.length" class="audit-tag" :class="{ blocking: message.commuteAudit.blockingCount > 0 }">约束核验 {{ message.commuteAudit.warnings.length }}</em>
             </div>
             <p>{{ message.content }}</p>
@@ -722,6 +730,8 @@ onBeforeUnmount(() => {
 .audit-tag.blocking{color:#a82a1e;background:#fde9e7;border-color:#f3bab4}
 .spatial-tag{display:inline-block;padding:2px 6px;border-radius:5px;font:8px/1.4 sans-serif;font-style:normal;color:#0f5f58;background:#dff7f4;border:1px solid #b5e6df}
 .pulse-tag{display:inline-block;padding:2px 6px;border-radius:5px;font:8px/1.4 sans-serif;font-style:normal;color:#5b21b6;background:#efe9fe;border:1px solid #d5c4fb}
+.coref-tag{display:inline-block;padding:2px 6px;border-radius:5px;font:8px/1.4 sans-serif;font-style:normal;color:#1d4ed8;background:#e8f0fe;border:1px solid #bfdbfe}
+.ephemeral-tag{display:inline-block;padding:2px 6px;border-radius:5px;font:8px/1.4 sans-serif;font-style:normal;color:#92400e;background:#fef3c7;border:1px solid #fde68a}
 .task-plan{margin:5px 0 0;padding:7px 8px;display:grid;gap:5px;border:1px solid #d4e9ee;border-radius:8px;background:#f8fcfd;list-style:none}.task-plan li{display:flex;align-items:flex-start;gap:6px;color:#52717c;font-size:9px;line-height:1.45}.task-plan i{width:15px;height:15px;flex:0 0 15px;display:grid;place-items:center;border-radius:50%;color:#fff;background:#25a8c6;font:normal 8px/1 Arial}
 .web-sources{margin-top:6px;padding:7px;border:1px solid #cde5eb;border-radius:9px;background:#f8fcfd}.source-heading{margin-bottom:5px;display:flex;align-items:center;justify-content:space-between;gap:6px}.source-heading>span{color:#178da8;font:7px/1 monospace;letter-spacing:.13em}.source-heading>small{color:#8a9da4;font-size:7px}.web-sources>a{padding:5px 4px;display:grid;grid-template-columns:16px 1fr 10px;align-items:center;gap:5px;color:#335d6c;text-decoration:none;border-top:1px solid #e5f0f3}.web-sources>a:first-of-type{border-top:0}.web-sources>a>i{width:15px;height:15px;display:grid;place-items:center;border-radius:50%;color:#fff;background:#29a8c8;font:normal 7px/1 Arial}.web-sources>a>span{min-width:0;display:flex;flex-direction:column;gap:2px}.web-sources a b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:8px}.web-sources a small{color:#8a9da4;font-size:7px}.web-sources a em{color:#28a4c2;font-size:9px;font-style:normal}.web-sources>a:hover b{color:#168ca9}
 .thinking{display:flex;align-items:center;gap:4px;padding:10px !important}
