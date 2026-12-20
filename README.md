@@ -1,6 +1,22 @@
 # 武汉城市智能体（Wuhan City Agent · 3D Digital Twin）
 
-武汉城市智能体是面向武汉市智慧出行与空间探索场景的 **WebGIS 数字孪生 + 统一多智能体编排平台**。系统采用**统一 Python Supervisor `StateGraph` 运行时**，将 **1 个主管编排智能体 + 4 个均衡领域专家 + 1 个共享质检反思智能体** 收口在同一张持久化状态图中，共享 **5 表时空混合 RAG（1,184 条真实武汉实体）、统一 SQLite 长期记忆、标准 Streamable HTTP MCP 协议、OpenTelemetry 全链路追踪与 TDAD 自动化评测**。
+![Architecture](https://img.shields.io/badge/Architecture-Unified%20Supervisor%20StateGraph-0f766e)
+![Agents](https://img.shields.io/badge/Multi--Agent-1%20Supervisor%20%2B%204%20Specialists%20%2B%20Critic-168ca9)
+![RAG](https://img.shields.io/badge/Hybrid%20RAG-5--Table%20SQLite%20(1%2C184%20Places)-2563eb)
+![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%202025--06--18-7c3aed)
+![Observability](https://img.shields.io/badge/Tracing-OpenTelemetry%20%2B%20Phoenix-d97706)
+![Eval](https://img.shields.io/badge/TDAD%20Eval-12%2F12%20(100%25)-16a34a)
+
+> **项目简介**：面向武汉市智慧出行与空间探索场景的 **WebGIS 3D 数字孪生 + 统一多智能体编排平台**。系统将 **1 个主管编排智能体 + 4 个均衡领域专家（出行决策 / 空间地图 / 城市知识 / 多日行程）+ 1 个全链路共享质检反思智能体** 统一收口到同一套 Python `StateGraph` 运行时，共用 **5 表时空混合 RAG（1,184 条真实武汉实体 + 382 条空间走廊）、统一 SQLite 长期记忆、标准 Streamable HTTP MCP 协议、OpenTelemetry 追踪与全平台 TDAD 自动化评测**，并通过 Mapbox 3D 与高德真实路网完成可视化交互与确定性校验。
+
+### 核心工程亮点
+
+- **统一单运行时多智能体状态图**：废弃“聊天薄壳 + 多日重服务”割裂结构，全部 4 个专家运行在同一 Python `StateGraph` + SQLite WAL Checkpointer 之上，支持单轮最多 2 个专家协同、动态工具裁剪、流式 SSE 节点播报与状态回滚。
+- **共享 5 表时空混合 RAG 与统一记忆**：基于开源真实数据集 `ChinaTravel-Sandbox`（CC-BY-4.0，1,159 条武汉真实实体，BD-09→GCJ-02 纠偏）叠加 2026 官方核验规则，实现 FTS5 中文二元组 BM25 + `text-embedding-v3` 向量 RRF 混合检索、空间走廊分析、跨会话统一记忆与用户删点负反馈降权。
+- **全链路 Critic、接地护栏、终止门与元认知**：对话侧统一执行空承诺 Reflexion 重试、回复接地率审计与目的地闭馆/过江限行安全核验；多日行程子图实现 **5 维 Rubric 评分 + 1 轮反思重写 + HITL 人工确认中断 + 显式 Termination Gate + 步行受限一键切公交/地铁元认知建议**。
+- **4 档预算分档与防折返空间优化**：根据总预算/人数/天数自动映射 `value / comfort / upscale / luxury` 消费档次，结合武汉 6 大片区聚类、食堂/奶茶过滤与走廊锚点 2-opt 排序，消除路径折返与预算失真。
+- **标准 Streamable HTTP MCP 生态**：内置本地 MCP Server（`:8003/mcp`），暴露 7 个 Tools、8 个 Resources 与 1 个 Prompt，Node 边缘网关支持白名单、超时与断线自动重连。
+- **生产级安全、可观测性与可回归评测**：服务端严格隔离高德/DashScope 密钥、IP 限流与日配额保护；OpenTelemetry Span 覆盖全链路（可接 Arize Phoenix）；提供 **12 项全平台 TDAD 评测 + 44 项 Python 单测 + 27 项 Node 单测** 及 `docker-compose.yml` 一键部署。
 
 ---
 
