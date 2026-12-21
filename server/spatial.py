@@ -51,7 +51,7 @@ WUHAN_HUBS: dict[str, tuple[float, float, str]] = {
     "街道口": (114.353980, 30.526990, "街道口"),
 }
 
-# 5 iconic Wuhan corridors for live Amap TMC traffic probing
+# 5 iconic Wuhan corridors for live Amap TMC traffic probing (with real GCJ-02 reference waypoints for offline resilience)
 LIVE_TRAFFIC_CORRIDORS: list[dict[str, Any]] = [
     {
         "id": "yangtze_bridge",
@@ -60,6 +60,7 @@ LIVE_TRAFFIC_CORRIDORS: list[dict[str, Any]] = [
         "origin": (114.3025, 30.5447),
         "destination": (114.2890, 30.5786),
         "freeFlowKmh": 42.0,
+        "refPolyline": [[114.3025, 30.5447], [114.2948, 30.5480], [114.2872, 30.5515], [114.2775, 30.5565], [114.2792, 30.5665], [114.2890, 30.5786]],
     },
     {
         "id": "donghu_shuiguohu",
@@ -68,6 +69,7 @@ LIVE_TRAFFIC_CORRIDORS: list[dict[str, Any]] = [
         "origin": (114.3370, 30.5535),
         "destination": (114.3820, 30.5610),
         "freeFlowKmh": 46.0,
+        "refPolyline": [[114.3370, 30.5535], [114.3490, 30.5565], [114.3645, 30.5612], [114.3820, 30.5610]],
     },
     {
         "id": "optics_valley_ave",
@@ -76,6 +78,7 @@ LIVE_TRAFFIC_CORRIDORS: list[dict[str, Any]] = [
         "origin": (114.3982, 30.5055),
         "destination": (114.4135, 30.4765),
         "freeFlowKmh": 40.0,
+        "refPolyline": [[114.3982, 30.5055], [114.4035, 30.4960], [114.4085, 30.4865], [114.4135, 30.4765]],
     },
     {
         "id": "hankou_riverside",
@@ -84,6 +87,7 @@ LIVE_TRAFFIC_CORRIDORS: list[dict[str, Any]] = [
         "origin": (114.3128, 30.6061),
         "destination": (114.2903, 30.5810),
         "freeFlowKmh": 36.0,
+        "refPolyline": [[114.3128, 30.6061], [114.3062, 30.5965], [114.2985, 30.5880], [114.2903, 30.5810]],
     },
     {
         "id": "wuhan_station_xudong",
@@ -92,6 +96,7 @@ LIVE_TRAFFIC_CORRIDORS: list[dict[str, Any]] = [
         "origin": (114.4244, 30.6074),
         "destination": (114.3542, 30.5878),
         "freeFlowKmh": 52.0,
+        "refPolyline": [[114.4244, 30.6074], [114.4055, 30.6015], [114.3830, 30.5945], [114.3542, 30.5878]],
     },
 ]
 
@@ -681,50 +686,69 @@ async def fetch_live_city_pulse(
         key = _amap_key()
         try:
             async def _probe_corridor(cor: dict[str, Any]) -> dict[str, Any]:
+                fallback_row = {
+                    "id": cor["id"],
+                    "name": cor["name"],
+                    "zone": cor["zone"],
+                    "level": "离线参考",
+                    "liveSpeedKmh": None,
+                    "liveDurationMins": None,
+                    "congestionIndex": None,
+                    "polyline": cor.get("refPolyline") or [list(cor["origin"]), list(cor["destination"])],
+                    "source": "corridor_reference_offline",
+                }
                 if not key:
-                    return {"id": cor["id"], "name": cor["name"], "zone": cor["zone"], "source": "unavailable"}
-                try:
-                    resp = await http.get(
-                        "https://restapi.amap.com/v5/direction/driving",
-                        params={
-                            "key": key,
-                            "origin": f"{cor['origin'][0]:.5f},{cor['origin'][1]:.5f}",
-                            "destination": f"{cor['destination'][0]:.5f},{cor['destination'][1]:.5f}",
-                            "show_fields": "cost,tmcs,polyline",
-                        },
-                    )
-                    data = resp.json()
-                    p0 = ((data.get("route") or {}).get("paths") or [None])[0]
-                    if data.get("status") != "1" or not p0:
-                        return {"id": cor["id"], "name": cor["name"], "zone": cor["zone"], "source": "amap_error"}
-                    dist_m = float(p0.get("distance") or 0)
-                    dur_s = float((p0.get("cost") or {}).get("duration") or 1)
-                    speed_kmh = round((dist_m / 1000.0) / max(dur_s / 3600.0, 0.01), 1)
-                    c_idx = round(max(1.0, min(3.2, cor["freeFlowKmh"] / max(speed_kmh, 8.0))), 2)
-                    tmc_stats = {"畅通": 0, "缓行": 0, "拥堵": 0, "严重拥堵": 0}
-                    corridor_pts: list[tuple[float, float]] = []
-                    for step in p0.get("steps") or []:
-                        corridor_pts.extend(_parse_amap_polyline(step.get("polyline") or ""))
-                        for tmc in step.get("tmcs") or []:
-                            st = tmc.get("tmc_status") or ""
-                            if st in tmc_stats:
-                                tmc_stats[st] += int(float(tmc.get("tmc_distance") or 0))
-                    level = "畅通" if c_idx <= 1.45 else ("缓行" if c_idx <= 1.85 else ("拥堵" if c_idx <= 2.25 else "严重拥堵"))
-                    return {
-                        "id": cor["id"],
-                        "name": cor["name"],
-                        "zone": cor["zone"],
-                        "distanceM": round(dist_m),
-                        "liveDurationMins": max(1, round(dur_s / 60.0)),
-                        "liveSpeedKmh": speed_kmh,
-                        "congestionIndex": c_idx,
-                        "level": level,
-                        "tmcBreakdownM": tmc_stats,
-                        "polyline": _sample_polyline(corridor_pts, max_points=40) if corridor_pts else [list(cor["origin"]), list(cor["destination"])],
-                        "source": "amap_live_tmcs",
-                    }
-                except Exception:
-                    return {"id": cor["id"], "name": cor["name"], "zone": cor["zone"], "source": "amap_error"}
+                    return fallback_row
+                for attempt in range(2):
+                    try:
+                        resp = await http.get(
+                            "https://restapi.amap.com/v5/direction/driving",
+                            params={
+                                "key": key,
+                                "origin": f"{cor['origin'][0]:.5f},{cor['origin'][1]:.5f}",
+                                "destination": f"{cor['destination'][0]:.5f},{cor['destination'][1]:.5f}",
+                                "show_fields": "cost,tmcs,polyline",
+                            },
+                        )
+                        data = resp.json()
+                        p0 = ((data.get("route") or {}).get("paths") or [None])[0]
+                        if data.get("status") != "1" or not p0:
+                            if attempt == 0:
+                                await asyncio.sleep(0.25)
+                                continue
+                            return fallback_row
+                        dist_m = float(p0.get("distance") or 0)
+                        dur_s = float((p0.get("cost") or {}).get("duration") or 1)
+                        speed_kmh = round((dist_m / 1000.0) / max(dur_s / 3600.0, 0.01), 1)
+                        c_idx = round(max(1.0, min(3.2, cor["freeFlowKmh"] / max(speed_kmh, 8.0))), 2)
+                        tmc_stats = {"畅通": 0, "缓行": 0, "拥堵": 0, "严重拥堵": 0}
+                        corridor_pts: list[tuple[float, float]] = []
+                        for step in p0.get("steps") or []:
+                            corridor_pts.extend(_parse_amap_polyline(step.get("polyline") or ""))
+                            for tmc in step.get("tmcs") or []:
+                                st = tmc.get("tmc_status") or ""
+                                if st in tmc_stats:
+                                    tmc_stats[st] += int(float(tmc.get("tmc_distance") or 0))
+                        level = "畅通" if c_idx <= 1.45 else ("缓行" if c_idx <= 1.85 else ("拥堵" if c_idx <= 2.25 else "严重拥堵"))
+                        return {
+                            "id": cor["id"],
+                            "name": cor["name"],
+                            "zone": cor["zone"],
+                            "distanceM": round(dist_m),
+                            "liveDurationMins": max(1, round(dur_s / 60.0)),
+                            "liveSpeedKmh": speed_kmh,
+                            "congestionIndex": c_idx,
+                            "level": level,
+                            "tmcBreakdownM": tmc_stats,
+                            "polyline": _sample_polyline(corridor_pts, max_points=40) if corridor_pts else fallback_row["polyline"],
+                            "source": "amap_live_tmcs",
+                        }
+                    except Exception:
+                        if attempt == 0:
+                            await asyncio.sleep(0.25)
+                            continue
+                        return fallback_row
+                return fallback_row
 
             async def _fetch_weather() -> dict[str, Any]:
                 if not key:

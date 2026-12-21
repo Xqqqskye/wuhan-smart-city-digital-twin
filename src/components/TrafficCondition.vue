@@ -193,11 +193,14 @@ async function fetchLiveCorridorsGeoJson() {
         id: c.id,
         name: c.name,
         zone: c.zone,
-        level: c.level || '未知',
-        speed: c.liveSpeedKmh || 0,
-        durationMins: c.liveDurationMins || 0,
-        congestionIndex: c.congestionIndex || 1.0,
-        label: `${c.name.split('（')[0]} · ${c.level} ${c.liveSpeedKmh}km/h`
+        level: c.level || '离线参考',
+        speed: c.liveSpeedKmh ?? '—',
+        durationMins: c.liveDurationMins ?? '—',
+        congestionIndex: c.congestionIndex ?? '—',
+        realtime: c.source === 'amap_live_tmcs',
+        label: c.source === 'amap_live_tmcs'
+          ? `${c.name.split('（')[0]} · ${c.level} ${c.liveSpeedKmh}km/h`
+          : `${c.name.split('（')[0]} · 通道示意`
       },
       geometry: {
         type: 'LineString',
@@ -208,6 +211,7 @@ async function fetchLiveCorridorsGeoJson() {
       type: 'FeatureCollection',
       features,
       meta: {
+        realtime: Boolean(pulse?.realtime),
         avgSpeed: pulse?.traffic?.cityAvgSpeedKmh,
         avgIdx: pulse?.traffic?.cityAvgCongestionIndex,
         fetchedAt: pulse?.fetchedAt
@@ -317,7 +321,9 @@ function syncTraffic(fitView = false) {
   }
   bindLiveTrafficPopup();
   const meta = liveCorridorsGeoJson.meta || {};
-  statusNote.value = `高德实时 TMC：${liveCorridorsGeoJson.features.length} 条主干道 · 均速 ${meta.avgSpeed || '-'}km/h`;
+  statusNote.value = meta.realtime
+    ? `高德实时 TMC：${liveCorridorsGeoJson.features.length} 条主干道 · 均速 ${meta.avgSpeed || '-'}km/h`
+    : `已显示 ${liveCorridorsGeoJson.features.length} 条武汉核心通道示意（当前高德实时接口网络受限）`;
 
   if (fitView) {
     const bounds = new mapboxgl.LngLatBounds();
