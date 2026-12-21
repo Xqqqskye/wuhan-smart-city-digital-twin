@@ -86,7 +86,8 @@ function serveStatic(req, res) {
     filePath = path.join(DIST_DIR, 'index.html')
   }
   const ext = path.extname(filePath).toLowerCase()
-  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' })
+  const cacheControl = ext === '.html' ? 'no-cache, no-store, must-revalidate' : 'public, max-age=31536000, immutable'
+  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cacheControl })
   fs.createReadStream(filePath).pipe(res)
 }
 
