@@ -690,7 +690,7 @@ async def fetch_live_city_pulse(
                             "key": key,
                             "origin": f"{cor['origin'][0]:.5f},{cor['origin'][1]:.5f}",
                             "destination": f"{cor['destination'][0]:.5f},{cor['destination'][1]:.5f}",
-                            "show_fields": "cost,tmcs",
+                            "show_fields": "cost,tmcs,polyline",
                         },
                     )
                     data = resp.json()
@@ -702,7 +702,9 @@ async def fetch_live_city_pulse(
                     speed_kmh = round((dist_m / 1000.0) / max(dur_s / 3600.0, 0.01), 1)
                     c_idx = round(max(1.0, min(3.2, cor["freeFlowKmh"] / max(speed_kmh, 8.0))), 2)
                     tmc_stats = {"畅通": 0, "缓行": 0, "拥堵": 0, "严重拥堵": 0}
+                    corridor_pts: list[tuple[float, float]] = []
                     for step in p0.get("steps") or []:
+                        corridor_pts.extend(_parse_amap_polyline(step.get("polyline") or ""))
                         for tmc in step.get("tmcs") or []:
                             st = tmc.get("tmc_status") or ""
                             if st in tmc_stats:
@@ -718,6 +720,7 @@ async def fetch_live_city_pulse(
                         "congestionIndex": c_idx,
                         "level": level,
                         "tmcBreakdownM": tmc_stats,
+                        "polyline": _sample_polyline(corridor_pts, max_points=40) if corridor_pts else [list(cor["origin"]), list(cor["destination"])],
                         "source": "amap_live_tmcs",
                     }
                 except Exception:
