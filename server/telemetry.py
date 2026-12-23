@@ -9,6 +9,7 @@ Records every Supervisor / Spatial / Travel / RAG / MCP span into:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -20,6 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from opentelemetry import trace as otel_trace
+
+logger = logging.getLogger("travel.telemetry")
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_TRACE_DB = BASE_DIR / "agent_traces.db"
@@ -107,7 +110,8 @@ def configure_telemetry() -> dict[str, Any]:
             provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
             otel_trace.set_tracer_provider(provider)
             _OTLP_CONFIGURED = True
-        except Exception:
+        except Exception as exc:
+            logger.warning("OTLP exporter setup failed (%s): %r", endpoint, exc)
             _OTLP_CONFIGURED = False
     return {
         "otlpEndpoint": endpoint or None,
@@ -187,8 +191,8 @@ def trace_span(name: str, attributes: dict[str, Any] | None = None, *, trace_id:
                         "SELECT span_id FROM trace_spans ORDER BY start_ms DESC LIMIT 2000)"
                     )
                     conn.commit()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("trace span pruning skipped: %r", exc)
 
 
 def _percentile(sorted_vals: list[float], p: float) -> float:
@@ -224,7 +228,8 @@ def recent_traces(limit: int = 50, name_prefix: str | None = None) -> dict[str, 
                     }
                     for r in reversed(rows)
                 ]
-            except Exception:
+            except Exception as exc:
+                logger.warning("reading persisted trace spans failed: %r", exc)
                 items = []
     if name_prefix:
         items = [s for s in items if s["name"].startswith(name_prefix)]
@@ -249,7 +254,8 @@ def trace_report(limit: int = 200) -> dict[str, Any]:
                 "SELECT * FROM trace_spans ORDER BY start_ms DESC LIMIT ?",
                 (max(1, min(limit, 1000)),),
             ).fetchall()
-        except Exception:
+        except Exception as exc:
+            logger.warning("reading trace report rows failed: %r", exc)
             rows = []
 
     by_node: dict[str, list[dict[str, Any]]] = {}
@@ -309,5 +315,5 @@ def clear_traces() -> None:
             conn = _get_trace_conn()
             conn.execute("DELETE FROM trace_spans;")
             conn.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("clearing trace spans failed: %r", exc)

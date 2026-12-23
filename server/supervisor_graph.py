@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -28,6 +29,8 @@ from server.rag import LocalHybridRAG, get_rag_engine
 from server.spatial import fetch_live_city_pulse, isochrone_reachable_search, route_corridor_search
 from server.state_graph import END, SQLiteCheckpointer, StateGraph
 from server.telemetry import trace_span
+
+logger = logging.getLogger("travel.supervisor")
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_AGENT_CHECKPOINT_DB = BASE_DIR / "agent_checkpoints.db"
@@ -884,7 +887,8 @@ class UnifiedCitySupervisor:
             content = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
             parsed = _extract_json_object(content)
             return parsed.get("agents") if isinstance(parsed, dict) and isinstance(parsed.get("agents"), list) else None
-        except Exception:
+        except Exception as exc:
+            logger.warning("LLM router call failed, falling back to rule routing: %r", exc)
             return None
 
     async def _call_qwen_once(

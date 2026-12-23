@@ -5,6 +5,8 @@
   "description": "武汉城市智能体：统一 Python Supervisor StateGraph（1+4+1 多智能体）、5 表时空混合 RAG、Rubric 反思与接地护栏、Streamable HTTP MCP、OpenTelemetry 追踪与 Mapbox 3D 数字孪生",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
+    "test:py": "bash scripts/test-py.sh",
+    "test:all": "npm run test && npm run test:py",
     "eval": "node tests/eval-agent.mjs",
     "dev": "vite",
     "build": "vite build",

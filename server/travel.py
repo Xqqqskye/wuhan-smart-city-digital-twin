@@ -18,15 +18,17 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from server.api_agent import router as agent_router
+from server.api_rag import router as rag_router
 from server.critic import check_grounding, evaluate_itinerary_rubric, metacognitive_review
+from server.http_client import close_shared_client, get_http_client, open_shared_client
 from server.rag import ZONE_LABELS, get_rag_engine, infer_wuhan_zone
 from server.state_graph import END, SQLiteCheckpointer, StateGraph
-from server.telemetry import configure_telemetry, recent_traces, trace_span
+from server.telemetry import configure_telemetry, trace_span
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env.local")
 logger = logging.getLogger("travel.agent")
 
-shared_http_client: httpx.AsyncClient | None = None
 _checkpointer: SQLiteCheckpointer | None = None
 TRAVEL_METRICS = {
     "draftCalls": 0,
@@ -61,35 +63,22 @@ def set_checkpointer(instance: SQLiteCheckpointer | None) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global shared_http_client
-    shared_http_client = httpx.AsyncClient(
-        timeout=8,
-        trust_env=False,
-        limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
-    )
+    shared_client = open_shared_client()
     try:
         configure_telemetry()
         try:
-            stats = await get_rag_engine().sync_files(shared_http_client)
+            stats = await get_rag_engine().sync_files(shared_client)
             logger.info("RAG knowledge base synced: %s", stats)
         except Exception as exc:
             logger.warning("RAG warmup skipped: %r", exc)
         yield
     finally:
-        await shared_http_client.aclose()
-        shared_http_client = None
-
-
-@asynccontextmanager
-async def get_http_client():
-    if shared_http_client is not None:
-        yield shared_http_client
-        return
-    async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
-        yield client
+        await close_shared_client()
 
 
 app = FastAPI(title="城市智能体行程服务", lifespan=lifespan)
+app.include_router(rag_router)
+app.include_router(agent_router)
 Category = Literal["attraction", "food", "hotel"]
 Money = Annotated[float, Field(ge=0, le=100000)]
 Point = tuple[Annotated[float, Field(ge=-180, le=180)], Annotated[float, Field(ge=-90, le=90)]]
@@ -2565,40 +2554,6 @@ async def draft_stream(request: TravelRequest):
     return _stream_graph_response(run)
 
 
-class RagSearchRequest(BaseModel):
-    query: str = Field(min_length=1, max_length=240)
-    city: str = Field(default="武汉市", max_length=40)
-    domain: str | None = Field(default=None, max_length=30)
-    category: str | None = Field(default=None, max_length=30)
-    zone: str | None = Field(default=None, max_length=40)
-    targetDate: str | None = Field(default=None, max_length=20)
-    userId: str = Field(default="default", max_length=64)
-    topK: int = Field(default=5, ge=1, le=20)
-
-
-class RagIngestRequest(BaseModel):
-    places: list[dict] = Field(default_factory=list, max_length=100)
-    relations: list[dict] = Field(default_factory=list, max_length=200)
-    chunks: list[dict] = Field(default_factory=list, max_length=100)
-    records: list[dict] = Field(default_factory=list, max_length=100)
-
-
-class RagMemoryRequest(BaseModel):
-    content: str = Field(min_length=1, max_length=300)
-    kind: Literal["preference", "avoid", "trip_note"] = "preference"
-    city: str = Field(default="武汉市", max_length=40)
-    userId: str = Field(default="default", max_length=64)
-
-
-class RagFeedbackRequest(BaseModel):
-    poiName: str = Field(min_length=1, max_length=120)
-    action: Literal["delete_stop", "edit_price", "replace_stop", "keep_stop"] = "delete_stop"
-    poiId: str = Field(default="", max_length=80)
-    city: str = Field(default="武汉市", max_length=40)
-    userId: str = Field(default="default", max_length=64)
-    payload: dict = Field(default_factory=dict)
-
-
 @app.post("/api/travel/confirm/stream")
 async def confirm_stream(revision: Revision):
     state, method = restore_state(revision)
@@ -2632,346 +2587,3 @@ async def confirm_stream(revision: Revision):
             )
 
     return _stream_graph_response(run)
-
-
-class RagSearchRequest(BaseModel):
-    query: str = Field(min_length=1, max_length=240)
-    city: str = Field(default="武汉市", max_length=40)
-    domain: str | None = Field(default=None, max_length=30)
-    category: str | None = Field(default=None, max_length=30)
-    zone: str | None = Field(default=None, max_length=40)
-    targetDate: str | None = Field(default=None, max_length=20)
-    userId: str = Field(default="default", max_length=64)
-    topK: int = Field(default=5, ge=1, le=20)
-
-
-class RagIngestRequest(BaseModel):
-    places: list[dict] = Field(default_factory=list, max_length=100)
-    relations: list[dict] = Field(default_factory=list, max_length=200)
-    chunks: list[dict] = Field(default_factory=list, max_length=100)
-    records: list[dict] = Field(default_factory=list, max_length=100)
-
-
-class RagMemoryRequest(BaseModel):
-    content: str = Field(min_length=1, max_length=300)
-    kind: Literal["preference", "avoid", "trip_note"] = "preference"
-    city: str = Field(default="武汉市", max_length=40)
-    userId: str = Field(default="default", max_length=64)
-
-
-class RagFeedbackRequest(BaseModel):
-    poiName: str = Field(min_length=1, max_length=120)
-    action: Literal["delete_stop", "edit_price", "replace_stop", "keep_stop"] = "delete_stop"
-    poiId: str = Field(default="", max_length=80)
-    city: str = Field(default="武汉市", max_length=40)
-    userId: str = Field(default="default", max_length=64)
-    payload: dict = Field(default_factory=dict)
-
-
-@app.get("/api/travel/rag/status")
-async def rag_status():
-    return get_rag_engine().status()
-
-
-@app.post("/api/travel/rag/search")
-async def rag_search(body: RagSearchRequest):
-    rag = get_rag_engine()
-    async with get_http_client() as client:
-        hits, memories = await asyncio.gather(
-            rag.search(
-                body.query, body.city,
-                domain=body.domain or body.category,
-                zone=body.zone,
-                target_date=body.targetDate,
-                top_k=body.topK,
-                client=client,
-            ),
-            rag.recall_user_memories(body.query, user_id=body.userId, city=body.city, top_k=3, client=client),
-        )
-    return {
-        "query": body.query,
-        "city": body.city,
-        "mode": hits[0]["mode"] if hits else "empty",
-        "results": hits,
-        "userMemories": memories,
-    }
-
-
-@app.post("/api/travel/rag/ingest")
-async def rag_ingest(body: RagIngestRequest):
-    merged_chunks = [*body.chunks, *body.records]
-    if not (body.places or body.relations or merged_chunks):
-        raise HTTPException(422, "请至少提供 places、relations 或 chunks 中的一项。")
-    async with get_http_client() as client:
-        stats = await get_rag_engine().ingest_bundle(
-            places=body.places, relations=body.relations, chunks=merged_chunks, client=client
-        )
-    return {"ok": True, **stats, "status": get_rag_engine().status()}
-
-
-@app.post("/api/travel/rag/memory")
-async def rag_add_memory(body: RagMemoryRequest):
-    async with get_http_client() as client:
-        item = await get_rag_engine().add_user_memory(
-            body.content, user_id=body.userId, city=body.city, kind=body.kind, client=client
-        )
-    return {"ok": True, "memory": item}
-
-
-@app.get("/api/travel/rag/memory")
-async def rag_get_memory(
-    query: str = Query(default="", max_length=200),
-    city: str = Query(default="武汉市", max_length=40),
-    userId: str = Query(default="default", max_length=64),
-    topK: int = Query(default=5, ge=1, le=20),
-):
-    async with get_http_client() as client:
-        items = await get_rag_engine().recall_user_memories(query, user_id=userId, city=city, top_k=topK, client=client)
-    return {"userId": userId, "city": city, "memories": items}
-
-
-class RagNearbyRequest(BaseModel):
-    lng: float = Field(ge=-180, le=180)
-    lat: float = Field(ge=-90, le=90)
-    city: str = Field(default="武汉市", max_length=40)
-    category: Literal["attraction", "food", "hotel"] = "food"
-    radiusM: int = Field(default=2000, ge=100, le=20000)
-    zone: str | None = Field(default=None, max_length=40)
-    query: str = Field(default="", max_length=100)
-    limit: int = Field(default=8, ge=1, le=30)
-
-
-@app.post("/api/travel/rag/nearby")
-async def rag_nearby(body: RagNearbyRequest):
-    items = get_rag_engine().search_nearby_places(
-        body.lng, body.lat,
-        city=body.city, category=body.category, radius_m=body.radiusM,
-        zone=body.zone, query=body.query, limit=body.limit,
-    )
-    return {"city": body.city, "category": body.category, "count": len(items), "results": items}
-
-
-@app.get("/api/travel/traces")
-async def travel_traces(limit: int = Query(default=40, ge=1, le=200), prefix: str | None = Query(default=None)):
-    return recent_traces(limit=limit, name_prefix=prefix)
-
-
-@app.post("/api/travel/rag/feedback")
-async def rag_feedback(body: RagFeedbackRequest):
-    rec = get_rag_engine().record_feedback(
-        body.poiName, body.action, poi_id=body.poiId, city=body.city, user_id=body.userId, payload=body.payload
-    )
-    return {"ok": True, "feedback": rec}
-
-
-# ---------------------------------------------------------------------------
-# Unified Single-Runtime Python Supervisor StateGraph Endpoints (Option B)
-# ---------------------------------------------------------------------------
-
-from fastapi import Request as FastAPIRequest
-from fastapi.responses import JSONResponse
-from server.supervisor_graph import (
-    SUB_AGENTS as SUPERVISOR_SUB_AGENTS,
-    get_supervisor,
-    get_supervisor_checkpointer,
-    stream_supervisor_sse,
-)
-from server.critic import audit_commute_constraints
-
-
-class SpatialExploreRequest(BaseModel):
-    zone: str | None = Field(default=None, max_length=40)
-    category: Literal["attraction", "food", "hotel"] | None = None
-    maxPrice: float | None = Field(default=None, ge=0, le=50000)
-    reservationFreeOnly: bool = False
-    query: str = Field(default="", max_length=160)
-    city: str = Field(default="武汉市", max_length=40)
-    limit: int = Field(default=8, ge=1, le=20)
-
-
-class CommuteAuditRequest(BaseModel):
-    query: str = Field(default="", max_length=240)
-    mode: Literal["auto", "driving", "transit", "walking", "bicycling"] = "auto"
-    city: str = Field(default="武汉市", max_length=40)
-
-
-class UnifiedMemorySyncRequest(BaseModel):
-    userId: str = Field(default="default", max_length=64)
-    city: str = Field(default="武汉市", max_length=40)
-    profile: dict[str, Any] = Field(default_factory=dict)
-
-
-@app.get("/api/agent/status")
-@app.get("/api/qwen/status")
-async def unified_agent_status():
-    api_key = (os.getenv("DASHSCOPE_API_KEY") or os.getenv("QWEN_API_KEY") or "").strip()
-    model = (os.getenv("QWEN_MODEL") or "qwen-plus").strip()
-    router_model = (os.getenv("QWEN_ROUTER_MODEL") or model).strip()
-    search_model = (os.getenv("QWEN_SEARCH_MODEL") or "qwen-plus").strip()
-    city_search_enabled = os.getenv("QWEN_CITY_SEARCH_ENABLED", "true").lower() != "false"
-    return {
-        "configured": bool(api_key),
-        "runtime": "python_supervisor_stategraph",
-        "model": model,
-        "routerModel": router_model,
-        "citySearchEnabled": bool(api_key and city_search_enabled),
-        "searchModel": search_model,
-        "streaming": True,
-        "specialists": [
-            {"id": aid, "label": spec["label"], "toolCount": len(spec["tools"])}
-            for aid, spec in SUPERVISOR_SUB_AGENTS.items()
-        ],
-        "rag": get_rag_engine().status(),
-    }
-
-
-@app.post("/api/agent/chat")
-@app.post("/api/qwen")
-async def unified_agent_chat(request: FastAPIRequest):
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(400, "请求格式无效")
-    result = await get_supervisor().run_turn(body, stream=False)
-    if result.get("status") != 200:
-        return JSONResponse(status_code=result.get("status", 502), content={"error": result.get("error", "助手暂不可用")})
-    return result["payload"]
-
-
-@app.post("/api/agent/chat/stream")
-@app.post("/api/qwen/stream")
-async def unified_agent_chat_stream(request: FastAPIRequest):
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(400, "请求格式无效")
-    return StreamingResponse(
-        stream_supervisor_sse(body, get_supervisor()),
-        media_type="text/event-stream; charset=utf-8",
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
-    )
-
-
-@app.get("/api/agent/traces")
-async def unified_agent_traces(limit: int = Query(default=60, ge=1, le=200), prefix: str | None = Query(default=None)):
-    return recent_traces(limit=limit, name_prefix=prefix)
-
-
-@app.get("/api/agent/traces/report")
-async def unified_agent_traces_report(limit: int = Query(default=300, ge=1, le=1000)):
-    from server.telemetry import trace_report
-    return trace_report(limit=limit)
-
-
-@app.get("/api/agent/threads")
-async def unified_agent_threads(limit: int = Query(default=20, ge=1, le=50)):
-    records = get_supervisor_checkpointer().list_threads(limit=limit)
-    return {"threads": [r.summary() for r in records]}
-
-
-@app.get("/api/agent/threads/{thread_id}/history")
-async def unified_agent_thread_history(thread_id: str, limit: int = Query(default=20, ge=1, le=50)):
-    records = get_supervisor_checkpointer().list_history(thread_id, limit=limit)
-    if not records:
-        raise HTTPException(404, "未找到该会话检查点")
-    return {"threadId": thread_id, "checkpoints": [r.summary() for r in records]}
-
-
-@app.post("/api/agent/memory/sync")
-async def unified_memory_sync(body: UnifiedMemorySyncRequest):
-    saved = get_rag_engine().sync_profile_memory(body.profile, user_id=body.userId, city=body.city)
-    return {"ok": True, "userId": body.userId, "syncedCount": len(saved), "items": saved}
-
-
-@app.get("/api/agent/memory")
-async def unified_memory_get(
-    query: str = Query(default="", max_length=200),
-    userId: str = Query(default="default", max_length=64),
-    city: str = Query(default="武汉市", max_length=40),
-    topK: int = Query(default=8, ge=1, le=20),
-):
-    items = await get_rag_engine().recall_user_memories(query, user_id=userId, city=city, top_k=topK)
-    return {"userId": userId, "city": city, "memories": items}
-
-
-@app.post("/api/agent/spatial/explore")
-async def unified_spatial_explore(body: SpatialExploreRequest):
-    return get_rag_engine().explore_spatial_zone(
-        zone=body.zone,
-        category=body.category,
-        max_price=body.maxPrice,
-        reservation_free_only=body.reservationFreeOnly,
-        query=body.query,
-        city=body.city,
-        limit=body.limit,
-    )
-
-
-@app.post("/api/agent/commute/audit")
-async def unified_commute_audit(body: CommuteAuditRequest):
-    mentioned = get_rag_engine().extract_mentioned_places(body.query, city=body.city, limit=6)
-    audit = audit_commute_constraints(body.query, mentioned, mode=body.mode)
-    return {"query": body.query, "mentionedPlaces": mentioned, "audit": audit}
-
-
-from server.spatial import fetch_live_city_pulse, isochrone_reachable_search, route_corridor_search
-
-
-class RouteCorridorRequest(BaseModel):
-    origin: str = Field(min_length=1, max_length=80)
-    destination: str = Field(min_length=1, max_length=80)
-    mode: Literal["driving", "transit", "walking", "bicycling"] = "driving"
-    category: Literal["attraction", "food", "hotel", "charging", "parking"] | None = None
-    bufferM: int = Field(default=800, ge=150, le=3000)
-    maxPrice: float | None = Field(default=None, ge=0, le=50000)
-    reservationFreeOnly: bool = False
-    limit: int = Field(default=8, ge=1, le=20)
-
-
-class IsochroneRequest(BaseModel):
-    anchor: str = Field(min_length=1, max_length=80)
-    maxMinutes: int = Field(default=30, ge=5, le=90)
-    mode: Literal["transit", "driving", "walking", "bicycling"] = "transit"
-    category: Literal["attraction", "food", "hotel"] | None = None
-    maxPrice: float | None = Field(default=None, ge=0, le=50000)
-    reservationFreeOnly: bool = False
-    limit: int = Field(default=8, ge=1, le=20)
-
-
-@app.post("/api/agent/spatial/corridor")
-async def unified_spatial_corridor(body: RouteCorridorRequest):
-    async with get_http_client() as client:
-        return await route_corridor_search(
-            body.origin,
-            body.destination,
-            mode=body.mode,
-            category=body.category,
-            buffer_m=body.bufferM,
-            max_price=body.maxPrice,
-            reservation_free_only=body.reservationFreeOnly,
-            limit=body.limit,
-            rag=get_rag_engine(),
-            client=client,
-        )
-
-
-@app.post("/api/agent/spatial/isochrone")
-async def unified_spatial_isochrone(body: IsochroneRequest):
-    async with get_http_client() as client:
-        return await isochrone_reachable_search(
-            body.anchor,
-            max_minutes=body.maxMinutes,
-            mode=body.mode,
-            category=body.category,
-            max_price=body.maxPrice,
-            reservation_free_only=body.reservationFreeOnly,
-            limit=body.limit,
-            rag=get_rag_engine(),
-            client=client,
-        )
-
-
-@app.get("/api/agent/city/pulse")
-async def unified_city_pulse(refresh: bool = Query(default=False)):
-    async with get_http_client() as client:
-        return await fetch_live_city_pulse(force_refresh=refresh, client=client)

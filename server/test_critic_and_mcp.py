@@ -1,6 +1,6 @@
 import json
 import unittest
-from datetime import date, time
+from datetime import date
 
 from fastapi.testclient import TestClient
 

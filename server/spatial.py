@@ -17,6 +17,7 @@ Provides:
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
 import time
@@ -28,6 +29,8 @@ import httpx
 from server.critic import audit_commute_constraints
 from server.rag import LocalHybridRAG, get_rag_engine
 from server.telemetry import trace_span
+
+logger = logging.getLogger("travel.spatial")
 
 # Well-known Wuhan transit hubs & anchors (GCJ-02) for instant zero-latency resolution
 WUHAN_HUBS: dict[str, tuple[float, float, str]] = {
@@ -248,8 +251,8 @@ async def resolve_wuhan_anchor(
                     "gcj": [float(parts[0]), float(parts[1])],
                     "source": "amap_poi",
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("amap geocode failed for %r: %r", cleaned, exc)
     return None
 
 
@@ -338,7 +341,8 @@ async def _fetch_amap_route(
             "polyline": poly,
             "source": f"amap_live_{mode}",
         }
-    except Exception:
+    except Exception as exc:
+        logger.warning("amap live %s route probe failed: %r", mode, exc)
         return None
 
 
@@ -386,7 +390,8 @@ async def _fetch_amap_corridor_facilities(
                 },
             )
             return resp.json().get("pois") or []
-        except Exception:
+        except Exception as exc:
+            logger.warning("amap corridor POI query failed: %r", exc)
             return []
 
     batches = await asyncio.gather(*(_query_point(pt) for pt in anchors))
@@ -743,10 +748,11 @@ async def fetch_live_city_pulse(
                             "polyline": _sample_polyline(corridor_pts, max_points=40) if corridor_pts else fallback_row["polyline"],
                             "source": "amap_live_tmcs",
                         }
-                    except Exception:
+                    except Exception as exc:
                         if attempt == 0:
                             await asyncio.sleep(0.25)
                             continue
+                        logger.warning("live TMC probe failed, using offline fallback geometry: %r", exc)
                         return fallback_row
                 return fallback_row
 
@@ -769,7 +775,8 @@ async def fetch_live_city_pulse(
                         "wind": f"{live.get('winddirection', '')}风 {live.get('windpower', '')}级",
                         "reportTime": live.get("reporttime"),
                     }
-                except Exception:
+                except Exception as exc:
+                    logger.warning("amap live weather failed: %r", exc)
                     return {"source": "amap_error"}
 
             async def _fetch_air_and_rain() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -814,8 +821,8 @@ async def fetch_live_city_pulse(
                         "source": "open_meteo_live_forecast",
                         "next6hMaxRainProbPct": max(next6) if next6 else 0,
                     }
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("open-meteo rain forecast failed: %r", exc)
                 return aqi_res, rain_res
 
             corridor_results, weather, (air_quality, rain_forecast) = await asyncio.gather(
