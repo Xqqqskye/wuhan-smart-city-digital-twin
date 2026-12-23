@@ -167,7 +167,7 @@ flowchart LR
 
 ### 5.1 三层工程评测 + 可观测闭环
 
-- **第一层（确定性单测）**：Python **53 项**（`test_memory_multiturn_eval.py`、`test_spatial.py`、`test_supervisor_graph.py`、`test_critic_and_mcp.py`、`test_rag.py`、`test_travel.py`、`test_state_graph.py`）+ Node **27 项**（`tests/*.test.mjs`）。
+- **第一层（确定性单测）**：Python **56 项**（`test_memory_multiturn_eval.py`、`test_spatial.py`、`test_supervisor_graph.py`、`test_critic_and_mcp.py`、`test_rag.py`、`test_travel.py`、`test_state_graph.py`、`test_api_hardening.py`）+ Node **33 项**（`tests/*.test.mjs`，含网关鉴权/限流/SSE 断连取消的集成测试）。
 - **第二层（任务与多轮评测）**：
   - 全平台 4-Agent TDAD 基准：[server/eval_agent_platform.py](server/eval_agent_platform.py)（**14/14，100%**）
   - 多轮指代承接与抗记忆污染：[server/eval/multi_turn_eval.py](server/eval/multi_turn_eval.py)（**6/6，100%**）
@@ -189,12 +189,27 @@ python -m server.eval_agent_platform
 # 运行消融对照实验 + 多轮指代/抗污染评测 + Badcase/成本报告
 python -m server.eval.ablation_eval
 
-# 运行全部 Python 单元测试（53 项）
-python -m unittest server.test_memory_multiturn_eval server.test_spatial server.test_supervisor_graph server.test_critic_and_mcp server.test_rag server.test_travel server.test_state_graph -v
+# 运行全部 Python 单元测试（56 项；自动选择带依赖的解释器，可用 PYTHON=... 覆盖）
+pnpm test:py
 
-# 运行 Node 网关与前端工具单元测试（27 项）
+# 运行 Node 网关与前端工具单元测试（33 项）
 pnpm test
+
+# 一次跑完 Python + Node 全部测试
+pnpm test:all
 ```
+
+### 5.3 外部权威基准：ChinaTravel（ICLR 2026）官方武汉中文真题
+
+使用上游 [`LAMDA-NeSy/ChinaTravel`](https://github.com/LAMDA-NeSy/ChinaTravel) **未修改的官方校验器**（Schema + 25 项常识 + Python DSL 硬约束），在其武汉子集 **15 题**（`human` 全部 9 道真实人类中文需求 + `medium` 6 道多约束题）上实测，两个系统均使用 `qwen-plus`、盲测（规划器看不到标答 `hard_logic_py`）：
+
+| 系统 | Schema | 常识 Micro / Macro | 硬约束 DSL Micro / Macro | **最终通过率** |
+| :--- | :---: | :---: | :---: | :---: |
+| 纯 LLM 直接生成（基线） | 13.33% | 70.95% / 0.00% | 82.76% / 26.67% | **0.00%（0/15）** |
+| 武汉城市智能体（约束解析 + 沙盒落库装配 + 预算自愈） | 100% | 99.75% / 93.33% | 100% / 100% | **93.33%（14/15）** |
+
+> **如何解读（请勿过度宣称）**：样本仅 15 题、单次运行；基线是“把候选数据塞进 prompt 让 LLM 一次性输出 JSON”，对比的本质是 **「落库的确定性装配」vs「无约束生成」**，并非与论文 SOTA Agent 的横向对比。我们的武汉 RAG 底库同样导入自 ChinaTravel-Sandbox（见第八节），因此该成绩衡量的是“在官方沙盒内的可行性与约束满足”，不代表对沙盒外真实世界的泛化。唯一失败用例为地铁换乘到高铁站的时间衔接（`Does not follow Chronological Order`）。
+> 复现：`bash scripts/setup-chinatravel.sh && ../ChinaTravel/.venv/bin/python -u server/eval/chinatravel_wuhan_eval.py`，结果写入 [chinatravel_wuhan_report.json](server/eval/chinatravel_wuhan_report.json)。
 
 ---
 
@@ -245,26 +260,30 @@ pnpm test
 ├─ server/
 │  ├─ supervisor_graph.py       # 统一 Python Supervisor StateGraph（1+4+1 核心智能体 + 多轮指代承接）
 │  ├─ spatial.py                # 沿真实路线缓冲区检索、真实路网等时圈与高德 5 通道 TMC 实时城市脉搏
-│  ├─ travel.py                 # FastAPI 主服务 + 多日行程 StateGraph 子图
+│  ├─ travel.py                 # FastAPI 应用装配 + 多日行程 StateGraph 子图与 `/api/travel/*` 行程路由
+│  ├─ api_agent.py              # `/api/agent/*`、`/api/qwen*` 统一智能体路由（对话/SSE/追踪/记忆/空间工具）
+│  ├─ api_rag.py                # `/api/travel/rag/*` 混合 RAG 知识与记忆路由
+│  ├─ http_client.py            # 进程级共享 httpx 连接池（lifespan 管理）
 │  ├─ state_graph.py            # 自研 StateGraph + SQLite WAL Checkpointer（HITL / 回滚）
 │  ├─ critic.py                 # 共享 Critic：5 维 Rubric、Grounding、通勤约束核验、元认知
 │  ├─ rag.py                    # 5 表 SQLite 时空混合 RAG（FTS5 BM25 + 向量 RRF + 临时/稳定记忆分层 + 负反馈）
 │  ├─ mcp_server.py             # 标准 Streamable HTTP MCP Server（10 Tools / 9 Resources / 1 Prompt）
 │  ├─ telemetry.py              # OpenTelemetry + SQLite 持久化 Span 追踪与 P50/P95/CNY 成本报表
-│  ├─ eval/                     # 消融对照（ablation_eval）、多轮评测（multi_turn_eval）、cost 与 badcase 归因
-│  ├─ gateway.mjs               # 薄 Node.js 边缘网关（静态托管 + 限流 + 反向代理）
-│  ├─ cityGateway.mjs           # 边缘安全中间件、高德 Key 隔离代理、MCP 客户端与联网搜索
+│  ├─ eval/                     # 消融对照（ablation_eval）、多轮评测（multi_turn_eval）、ChinaTravel 武汉基准（chinatravel_wuhan_eval）、cost 与 badcase 归因
+│  ├─ gateway.mjs               # 薄 Node.js 边缘网关（静态托管 + 对 /api/agent|travel 代理统一鉴权限流 + 断连取消上游）
+│  ├─ cityGateway.mjs           # 边缘安全中间件、高德/天行 Key 隔离代理、MCP 客户端与联网搜索
 │  ├─ securityAndMetrics.mjs    # Origin/Token 校验、IP 限流、每日配额与运行指标
 │  ├─ eval_agent_platform.py    # 全平台 4-Agent TDAD 离线评测（14 项）
 │  ├─ eval_travel.py            # 多日行程专项 TDAD 评测（7 项）
 │  ├─ scripts/import_chinatravel.py  # ChinaTravel-Sandbox 真实数据导入与纠偏脚本
 │  ├─ data/                     # wuhan_knowledge.json（2026 官方核验）+ chinatravel_wuhan.json
-│  └─ test_*.py                 # 53 项后端单元测试
+│  └─ test_*.py                 # 56 项后端单元测试
 ├─ src/
 │  ├─ components/               # QwenAssistant（接地/指代/临时场景徽章）、SceneViewer3D（走廊/等时圈渲染）、BannerBar（实时脉搏）、TravelStudio 等
 │  ├─ pages/                    # PlatformPage 极简主工作台（出行规划 + 空间图层）
 │  └─ utils/                    # 高德代理、城市巡检器、统一记忆、动作互斥与地图工具
-├─ tests/                       # 27 项 Node 网关与地图单元测试
+├─ tests/                       # 33 项 Node 网关（含鉴权/限流/SSE 集成）与地图单元测试
+├─ scripts/                     # test-py.sh（统一 Python 测试入口）、setup-chinatravel.sh（外部基准一键准备）
 ├─ docker-compose.yml           # 一键编排 Travel+Supervisor、MCP、Gateway 与可选 Phoenix 面板
 ├─ Dockerfile.travel            # Python 统一智能体运行时镜像
 ├─ Dockerfile.gateway           # Node.js 边缘网关 + 前端构建镜像
@@ -274,7 +293,8 @@ pnpm test
 ### 7.3 本地运行与 Docker Compose 部署
 
 ```bash
-# 1. 复制环境变量并填入 VITE_MAPBOX_TOKEN / AMAP_WEB_SERVICE_KEY / DASHSCOPE_API_KEY
+# 1. 复制环境变量并填入 VITE_MAPBOX_TOKEN / AMAP_WEB_SERVICE_KEY / DASHSCOPE_API_KEY（天行 Key 用服务端 TIANAPI_KEY）
+#    非本机部署务必设置 API_ACCESS_TOKEN；置于反向代理之后再设置 TRUST_PROXY=1
 cp .env.example .env.local
 
 # 2. 启动统一 Python Supervisor + 空间推理 + 多日行程 + RAG (:8002)
@@ -302,4 +322,4 @@ docker compose --profile observability up --build
 | 实时路况 TMC / 路网耗时 / 天气 / POI | 高德开放平台 Web Service | 经服务端 `/api/amap/*` 与 Python 引擎隔离密钥 |
 | 实时空气质量与逐小时降水概率 | Open-Meteo | 免密钥实时与预报监测 |
 | 公开网络情报 | DashScope Qwen 联网搜索 | 强制附带可核验来源角标 `[1][2]` |
-| 安全边界 | 服务端密钥隔离 + 限流配额 | `.env.local` 与 `*.db` 均已 `.gitignore`，严禁提交真实密钥 |
+| 安全边界 | 服务端密钥隔离（高德/天行/DashScope 均不进浏览器）+ 网关对 `/api/qwen*`、`/api/agent*`、`/api/travel*`、`/api/amap*`、`/api/tianapi*` 统一 Origin/Token/分级限流/日配额；默认仅按真实连接 IP 限流（`TRUST_PROXY=1` 才信任 `X-Forwarded-For`）；Docker 后端端口仅绑定 `127.0.0.1`，容器以非 root 运行 | `.env.local`、`.venv*/` 与 `*.db` 均已 `.gitignore`，严禁提交真实密钥 |
