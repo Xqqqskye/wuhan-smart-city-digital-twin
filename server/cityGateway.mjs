@@ -737,6 +737,13 @@ export function createCityGateway(env = {}) {
     const pathname = requestUrl.pathname
     if (pathname !== '/api/amap' && !pathname.startsWith('/api/amap/')) return next()
     if (req.method !== 'GET') return sendJson(res, 405, { status: '0', info: '高德代理仅支持 GET 请求', infocode: '405' })
+    // The proxy spends our Amap quota: apply origin allowlist + (loose) per-IP rate limit.
+    const amapGuard = security.inspect(req, { tier: 'standard' })
+    if (!amapGuard.ok) {
+      metrics.recordBlocked()
+      return sendJson(res, amapGuard.status, { status: '0', info: amapGuard.error, infocode: String(amapGuard.status) },
+        amapGuard.retryAfterSec ? { 'Retry-After': String(amapGuard.retryAfterSec) } : {})
+    }
     if (!amapKey) return sendJson(res, 503, { status: '0', info: '高德 Web 服务 Key 未配置', infocode: '10001' })
 
     const upstreamPath = pathname.slice('/api/amap'.length) || '/'
@@ -780,18 +787,63 @@ export function createCityGateway(env = {}) {
     }
   }
 
+  // --- TianAPI Proxy Middleware (keeps the third-party key out of the browser bundle) ---
+  // `VITE_TIANAPI_KEY` is accepted as a legacy fallback so existing `.env.local` files keep working.
+  const tianapiKey = String(env.TIANAPI_KEY || env.VITE_TIANAPI_KEY || '').trim()
+  const tianapiBase = String(env.TIANAPI_API_BASE || 'https://apis.tianapi.com').replace(/\/$/, '')
+  const tianapiCache = new Map()
+  const tianapiAllowedPaths = new Set(['/tianqi/index', '/aqi/index', '/scenic/index', '/topnews/index'])
+
+  const tianapiMiddleware = async (req, res, next) => {
+    const requestUrl = new URL(req.url, 'http://localhost')
+    const pathname = requestUrl.pathname
+    if (pathname !== '/api/tianapi' && !pathname.startsWith('/api/tianapi/')) return next()
+    if (req.method !== 'GET') return sendJson(res, 405, { code: 405, msg: '天行代理仅支持 GET 请求' })
+    const guard = security.inspect(req, { tier: 'standard' })
+    if (!guard.ok) {
+      metrics.recordBlocked()
+      return sendJson(res, guard.status, { code: guard.status, msg: guard.error },
+        guard.retryAfterSec ? { 'Retry-After': String(guard.retryAfterSec) } : {})
+    }
+    if (!tianapiKey) return sendJson(res, 503, { code: 503, msg: '天行数据 Key 未配置' })
+    const upstreamPath = pathname.slice('/api/tianapi'.length) || '/'
+    if (!tianapiAllowedPaths.has(upstreamPath)) return sendJson(res, 404, { code: 404, msg: '天行接口不在代理白名单中' })
+
+    const query = new URLSearchParams(requestUrl.search)
+    query.set('key', tianapiKey)
+    query.sort()
+    const targetUrl = `${tianapiBase}${upstreamPath}?${query.toString()}`
+    const cached = tianapiCache.get(targetUrl)
+    if (cached && Date.now() - cached.at < 5 * 60 * 1000) return sendJson(res, 200, cached.data, { 'Cache-Control': 'no-store' })
+    try {
+      const upstream = await fetchWithTimeout(targetUrl, { headers: { Accept: 'application/json' } }, 10000)
+      let parsed
+      try { parsed = JSON.parse(await upstream.text()) } catch { parsed = { code: 502, msg: '天行返回了无法解析的数据' } }
+      if (upstream.ok && parsed.code === 200) {
+        tianapiCache.set(targetUrl, { at: Date.now(), data: parsed })
+        if (tianapiCache.size > 100) tianapiCache.delete(tianapiCache.keys().next().value)
+      }
+      return sendJson(res, upstream.ok ? 200 : 502, parsed, { 'Cache-Control': 'no-store' })
+    } catch (error) {
+      const timedOut = error?.name === 'AbortError'
+      return sendJson(res, 502, { code: timedOut ? 408 : 502, msg: timedOut ? '天行接口请求超时' : '天行接口连接失败' })
+    }
+  }
+
+  const middlewares = [qwenMiddleware, connectorMiddleware, amapMiddleware, tianapiMiddleware]
+
   return {
     security,
     metrics,
-    middlewares: [qwenMiddleware, connectorMiddleware, amapMiddleware],
+    middlewares,
     vitePlugin() {
       return {
         name: 'wuhan-city-gateway',
         configureServer(server) {
-          for (const mw of [qwenMiddleware, connectorMiddleware, amapMiddleware]) server.middlewares.use(mw)
+          for (const mw of middlewares) server.middlewares.use(mw)
         },
         configurePreviewServer(server) {
-          for (const mw of [qwenMiddleware, connectorMiddleware, amapMiddleware]) server.middlewares.use(mw)
+          for (const mw of middlewares) server.middlewares.use(mw)
         }
       }
     }

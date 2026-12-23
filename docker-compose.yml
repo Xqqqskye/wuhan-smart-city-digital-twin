@@ -11,8 +11,16 @@ services:
       TRAVEL_RAG_DB: /data/rag_knowledge.db
     volumes:
       - wuhan_agent_data:/data
+    # Backends are only reachable through the gateway (which enforces origin/token/rate-limit/quota).
+    # Bound to loopback so they are not exposed on the host's public interfaces.
     ports:
-      - "8002:8002"
+      - "127.0.0.1:8002:8002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8002/api/travel/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 20s
     restart: unless-stopped
 
   mcp-server:
@@ -27,7 +35,7 @@ services:
     volumes:
       - wuhan_agent_data:/data
     ports:
-      - "8003:8003"
+      - "127.0.0.1:8003:8003"
     restart: unless-stopped
 
   gateway:
@@ -43,11 +51,20 @@ services:
       GATEWAY_PORT: 4173
       TRAVEL_API_URL: http://travel-api:8002
       CITY_MCP_SERVER_URL: http://mcp-server:8003/mcp
+      # Set TRUST_PROXY=1 only when a trusted reverse proxy (nginx/Caddy/ALB) fronts the gateway.
+      TRUST_PROXY: ${TRUST_PROXY:-0}
     depends_on:
-      - travel-api
-      - mcp-server
+      travel-api:
+        condition: service_healthy
+      mcp-server:
+        condition: service_started
     ports:
       - "4173:4173"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
     restart: unless-stopped
 
   # Optional Arize Phoenix observability UI (`docker compose --profile observability up`)

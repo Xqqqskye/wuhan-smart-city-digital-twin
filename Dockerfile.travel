@@ -6,5 +6,8 @@ COPY server/requirements.txt ./server/requirements.txt
 RUN pip install --no-cache-dir -r server/requirements.txt
 COPY server ./server
 COPY mock ./mock
+# Run as an unprivileged user; /data (SQLite checkpoints / RAG / traces) must be writable by it.
+RUN useradd --system --create-home --uid 10001 app && mkdir -p /data && chown -R app:app /data /app
+USER app
 EXPOSE 8002 8003
 CMD ["uvicorn", "server.travel:app", "--host", "0.0.0.0", "--port", "8002"]
