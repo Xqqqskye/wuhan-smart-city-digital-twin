@@ -1,0 +1,1307 @@
+{
+  "benchmark": "LAMDA-NeSy/ChinaTravel (ICLR 2026 Official Chinese Wuhan Subset)",
+  "generated_at": "2026-12-23 19:45:58",
+  "elapsed_seconds": 296.91,
+  "dataset": {
+    "total": 15,
+    "human_wuhan": 9,
+    "medium_wuhan": 6,
+    "oracle_leakage": false
+  },
+  "results": {
+    "pure_llm_baseline": {
+      "method": "Pure-LLM Baseline (Qwen-Plus)",
+      "total_queries": 15,
+      "schema_pass_rate_pct": 13.33,
+      "commonsense_micro_pct": 70.95,
+      "commonsense_macro_pct": 0.0,
+      "env_pass_count": 0,
+      "hard_dsl_micro_pct": 82.76,
+      "hard_dsl_macro_pct": 26.67,
+      "conditional_micro_pct": 0.0,
+      "conditional_macro_final_pass_pct": 0.0,
+      "per_case": [
+        {
+          "uid": "h20241029143458760702",
+          "split": "human",
+          "route": "南京->武汉 (3天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143524548106",
+          "split": "human",
+          "route": "成都->武汉 (3天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Information of Accommodation on price or room type",
+            "Visiting Restruants in their closed time",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143558223472",
+          "split": "human",
+          "route": "重庆->武汉 (2天1人)",
+          "schema_pass": true,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Accommodation on price or room type",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143637732099",
+          "split": "human",
+          "route": "苏州->武汉 (5天3人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions",
+            "Incorrect cost information of Inner-City Transport"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143657365639",
+          "split": "human",
+          "route": "南京->武汉 (3天1人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143727719855",
+          "split": "human",
+          "route": "成都->武汉 (3天2人)",
+          "schema_pass": true,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Visiting attraction in their closed time",
+            "Incorrect Information of Accommodation on price or room type",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143743586105",
+          "split": "human",
+          "route": "广州->武汉 (4天3人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect price Information of attraction",
+            "Incorrect cost Information of attraction",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143811168339",
+          "split": "human",
+          "route": "杭州->武汉 (5天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143818664124",
+          "split": "human",
+          "route": "重庆->武汉 (2天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Visiting attraction in their closed time",
+            "Incorrect Information of Accommodation on price or room type",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028160902013119",
+          "split": "medium",
+          "route": "北京->武汉 (3天1人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions",
+            "Incorrect cost information of Inner-City Transport"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028160930368370",
+          "split": "medium",
+          "route": "上海->武汉 (2天4人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Invalid duration information of each activity",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028160944911300",
+          "split": "medium",
+          "route": "广州->武汉 (3天4人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions",
+            "Incorrect cost information of Inner-City Transport"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028160956304302",
+          "split": "medium",
+          "route": "广州->武汉 (4天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028161026917449",
+          "split": "medium",
+          "route": "杭州->武汉 (2天3人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028161054093646",
+          "split": "medium",
+          "route": "苏州->武汉 (2天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Information of Accommodation on price or room type",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        }
+      ]
+    },
+    "wuhan_city_agent": {
+      "method": "Wuhan City Agent (RAG + Verifier)",
+      "total_queries": 15,
+      "schema_pass_rate_pct": 100.0,
+      "commonsense_micro_pct": 99.75,
+      "commonsense_macro_pct": 93.33,
+      "env_pass_count": 14,
+      "hard_dsl_micro_pct": 100.0,
+      "hard_dsl_macro_pct": 100.0,
+      "conditional_micro_pct": 90.8,
+      "conditional_macro_final_pass_pct": 93.33,
+      "per_case": [
+        {
+          "uid": "h20241029143458760702",
+          "split": "human",
+          "route": "南京->武汉 (3天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143524548106",
+          "split": "human",
+          "route": "成都->武汉 (3天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143558223472",
+          "split": "human",
+          "route": "重庆->武汉 (2天1人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143637732099",
+          "split": "human",
+          "route": "苏州->武汉 (5天3人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143657365639",
+          "split": "human",
+          "route": "南京->武汉 (3天1人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143727719855",
+          "split": "human",
+          "route": "成都->武汉 (3天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143743586105",
+          "split": "human",
+          "route": "广州->武汉 (4天3人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143811168339",
+          "split": "human",
+          "route": "杭州->武汉 (5天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143818664124",
+          "split": "human",
+          "route": "重庆->武汉 (2天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "e20241028160902013119",
+          "split": "medium",
+          "route": "北京->武汉 (3天1人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "e20241028160930368370",
+          "split": "medium",
+          "route": "上海->武汉 (2天4人)",
+          "schema_pass": true,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Does not follow Chronological Order"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028160944911300",
+          "split": "medium",
+          "route": "广州->武汉 (3天4人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "e20241028160956304302",
+          "split": "medium",
+          "route": "广州->武汉 (4天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "e20241028161026917449",
+          "split": "medium",
+          "route": "杭州->武汉 (2天3人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "e20241028161054093646",
+          "split": "medium",
+          "route": "苏州->武汉 (2天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        }
+      ]
+    }
+  },
+  "human_only": {
+    "pure_llm_baseline": {
+      "method": "Pure-LLM Baseline (human)",
+      "total_queries": 9,
+      "schema_pass_rate_pct": 22.22,
+      "commonsense_micro_pct": 69.44,
+      "commonsense_macro_pct": 0.0,
+      "env_pass_count": 0,
+      "hard_dsl_micro_pct": 85.0,
+      "hard_dsl_macro_pct": 44.44,
+      "conditional_micro_pct": 0.0,
+      "conditional_macro_final_pass_pct": 0.0,
+      "per_case": [
+        {
+          "uid": "h20241029143458760702",
+          "split": "human",
+          "route": "南京->武汉 (3天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143524548106",
+          "split": "human",
+          "route": "成都->武汉 (3天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Information of Accommodation on price or room type",
+            "Visiting Restruants in their closed time",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143558223472",
+          "split": "human",
+          "route": "重庆->武汉 (2天1人)",
+          "schema_pass": true,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Accommodation on price or room type",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143637732099",
+          "split": "human",
+          "route": "苏州->武汉 (5天3人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions",
+            "Incorrect cost information of Inner-City Transport"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143657365639",
+          "split": "human",
+          "route": "南京->武汉 (3天1人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143727719855",
+          "split": "human",
+          "route": "成都->武汉 (3天2人)",
+          "schema_pass": true,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Visiting attraction in their closed time",
+            "Incorrect Information of Accommodation on price or room type",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143743586105",
+          "split": "human",
+          "route": "广州->武汉 (4天3人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect price Information of attraction",
+            "Incorrect cost Information of attraction",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143811168339",
+          "split": "human",
+          "route": "杭州->武汉 (5天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "h20241029143818664124",
+          "split": "human",
+          "route": "重庆->武汉 (2天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Visiting attraction in their closed time",
+            "Incorrect Information of Accommodation on price or room type",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        }
+      ]
+    },
+    "wuhan_city_agent": {
+      "method": "Wuhan City Agent (human)",
+      "total_queries": 9,
+      "schema_pass_rate_pct": 100.0,
+      "commonsense_micro_pct": 100.0,
+      "commonsense_macro_pct": 100.0,
+      "env_pass_count": 9,
+      "hard_dsl_micro_pct": 100.0,
+      "hard_dsl_macro_pct": 100.0,
+      "conditional_micro_pct": 100.0,
+      "conditional_macro_final_pass_pct": 100.0,
+      "per_case": [
+        {
+          "uid": "h20241029143458760702",
+          "split": "human",
+          "route": "南京->武汉 (3天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143524548106",
+          "split": "human",
+          "route": "成都->武汉 (3天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143558223472",
+          "split": "human",
+          "route": "重庆->武汉 (2天1人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143637732099",
+          "split": "human",
+          "route": "苏州->武汉 (5天3人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143657365639",
+          "split": "human",
+          "route": "南京->武汉 (3天1人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143727719855",
+          "split": "human",
+          "route": "成都->武汉 (3天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143743586105",
+          "split": "human",
+          "route": "广州->武汉 (4天3人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143811168339",
+          "split": "human",
+          "route": "杭州->武汉 (5天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "h20241029143818664124",
+          "split": "human",
+          "route": "重庆->武汉 (2天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        }
+      ]
+    }
+  },
+  "medium_only": {
+    "pure_llm_baseline": {
+      "method": "Pure-LLM Baseline (medium)",
+      "total_queries": 6,
+      "schema_pass_rate_pct": 0.0,
+      "commonsense_micro_pct": 73.21,
+      "commonsense_macro_pct": 0.0,
+      "env_pass_count": 0,
+      "hard_dsl_micro_pct": 80.85,
+      "hard_dsl_macro_pct": 0.0,
+      "conditional_micro_pct": 0.0,
+      "conditional_macro_final_pass_pct": 0.0,
+      "per_case": [
+        {
+          "uid": "e20241028160902013119",
+          "split": "medium",
+          "route": "北京->武汉 (3天1人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Incorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028160930368370",
+          "split": "medium",
+          "route": "上海->武汉 (2天4人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Invalid duration information of each activity",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028160944911300",
+          "split": "medium",
+          "route": "广州->武汉 (3天4人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Incorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028160956304302",
+          "split": "medium",
+          "route": "广州->武汉 (4天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Intercity transportation events must occur",
+            "Invalid Trains or Airplanes, given TrainID/FlightID, origin and destination",
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Cost on Intercity Transportation",
+            "Incorrect Information of Accommodation on price or room type",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport",
+            "Does not follow Chronological Order",
+            "Invalid Transport information across positions"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028161026917449",
+          "split": "medium",
+          "route": "杭州->武汉 (2天3人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028161054093646",
+          "split": "medium",
+          "route": "苏州->武汉 (2天2人)",
+          "schema_pass": false,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Incorrect Information of Intercity Transport on price or duration",
+            "Incorrect Information of Accommodation on price or room type",
+            "Inappropriate Meal Times",
+            "Unavailable Inner-City Transport",
+            "Incorrect Information of Inner-City Transporton on price, distance, and duration",
+            "Inccorrect cost information of Inner-City Transport"
+          ],
+          "hard_dsl_pass": false,
+          "final_pass": false
+        }
+      ]
+    },
+    "wuhan_city_agent": {
+      "method": "Wuhan City Agent (medium)",
+      "total_queries": 6,
+      "schema_pass_rate_pct": 100.0,
+      "commonsense_micro_pct": 99.38,
+      "commonsense_macro_pct": 83.33,
+      "env_pass_count": 5,
+      "hard_dsl_micro_pct": 100.0,
+      "hard_dsl_macro_pct": 100.0,
+      "conditional_micro_pct": 82.98,
+      "conditional_macro_final_pass_pct": 83.33,
+      "per_case": [
+        {
+          "uid": "e20241028160902013119",
+          "split": "medium",
+          "route": "北京->武汉 (3天1人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "e20241028160930368370",
+          "split": "medium",
+          "route": "上海->武汉 (2天4人)",
+          "schema_pass": true,
+          "commonsense_pass": false,
+          "commonsense_failed_cols": [
+            "Does not follow Chronological Order"
+          ],
+          "hard_dsl_pass": true,
+          "final_pass": false
+        },
+        {
+          "uid": "e20241028160944911300",
+          "split": "medium",
+          "route": "广州->武汉 (3天4人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "e20241028160956304302",
+          "split": "medium",
+          "route": "广州->武汉 (4天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "e20241028161026917449",
+          "split": "medium",
+          "route": "杭州->武汉 (2天3人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        },
+        {
+          "uid": "e20241028161054093646",
+          "split": "medium",
+          "route": "苏州->武汉 (2天2人)",
+          "schema_pass": true,
+          "commonsense_pass": true,
+          "commonsense_failed_cols": [],
+          "hard_dsl_pass": true,
+          "final_pass": true
+        }
+      ]
+    }
+  },
+  "agent_meta": {
+    "h20241029143558223472": {
+      "extracted_constraints": {
+        "budget_limit": null,
+        "low_budget": true,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [
+          "自然风光"
+        ],
+        "required_cuisines": [
+          "湖北菜",
+          "小吃"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": null,
+        "room_type": null
+      },
+      "total_cost": 903.56,
+      "budget_repaired": false
+    },
+    "h20241029143524548106": {
+      "extracted_constraints": {
+        "budget_limit": null,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [
+          "人文景观",
+          "历史古迹",
+          "大学校园",
+          "文化旅游区",
+          "自然风光"
+        ],
+        "required_cuisines": [
+          "湖北菜",
+          "小吃"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": null,
+        "room_type": null
+      },
+      "total_cost": 4840.99,
+      "budget_repaired": false
+    },
+    "h20241029143458760702": {
+      "extracted_constraints": {
+        "budget_limit": null,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [
+          "历史古迹",
+          "人文景观",
+          "文化旅游区"
+        ],
+        "required_cuisines": [
+          "湖北菜",
+          "小吃"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": null,
+        "room_type": null
+      },
+      "total_cost": 4030.02,
+      "budget_repaired": false
+    },
+    "h20241029143637732099": {
+      "extracted_constraints": {
+        "budget_limit": null,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [
+          "大学校园"
+        ],
+        "required_cuisines": [
+          "湖北菜",
+          "小吃"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": "珞珈山",
+        "rooms": null,
+        "room_type": null
+      },
+      "total_cost": 9608.96,
+      "budget_repaired": false
+    },
+    "h20241029143727719855": {
+      "extracted_constraints": {
+        "budget_limit": 3000,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [
+          "武汉大学"
+        ],
+        "required_attraction_types": [
+          "大学校园"
+        ],
+        "required_cuisines": [
+          "湖北菜",
+          "小吃"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": "武汉大学",
+        "rooms": null,
+        "room_type": null
+      },
+      "total_cost": 2389.16,
+      "budget_repaired": true
+    },
+    "h20241029143657365639": {
+      "extracted_constraints": {
+        "budget_limit": null,
+        "low_budget": false,
+        "intercity_mode": "train",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [
+          "自然风光",
+          "人文景观"
+        ],
+        "required_cuisines": [
+          "湖北菜",
+          "小吃"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": 1,
+        "room_type": 1
+      },
+      "total_cost": 2149.85,
+      "budget_repaired": false
+    },
+    "h20241029143818664124": {
+      "extracted_constraints": {
+        "budget_limit": null,
+        "low_budget": false,
+        "intercity_mode": "train",
+        "innercity_mode": "any",
+        "required_attraction_names": [
+          "黄鹤楼"
+        ],
+        "required_attraction_types": [
+          "历史古迹"
+        ],
+        "required_cuisines": [
+          "湖北菜"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": null,
+        "room_type": null
+      },
+      "total_cost": 3591.42,
+      "budget_repaired": false
+    },
+    "h20241029143743586105": {
+      "extracted_constraints": {
+        "budget_limit": null,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [],
+        "required_cuisines": [
+          "湖北菜"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": null,
+        "room_type": null
+      },
+      "total_cost": 8203.35,
+      "budget_repaired": false
+    },
+    "h20241029143811168339": {
+      "extracted_constraints": {
+        "budget_limit": 9000,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [
+          "历史古迹",
+          "自然风光"
+        ],
+        "required_cuisines": [
+          "湖北菜"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": null,
+        "room_type": null
+      },
+      "total_cost": 5922.3,
+      "budget_repaired": false
+    },
+    "e20241028160902013119": {
+      "extracted_constraints": {
+        "budget_limit": 3000,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [
+          "历史古迹"
+        ],
+        "required_cuisines": [
+          "湖北菜"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": 1,
+        "room_type": 1
+      },
+      "total_cost": 2611.97,
+      "budget_repaired": false
+    },
+    "e20241028160930368370": {
+      "extracted_constraints": {
+        "budget_limit": 6000,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "metro",
+        "required_attraction_names": [],
+        "required_attraction_types": [],
+        "required_cuisines": [
+          "湖北菜"
+        ],
+        "required_hotel_features": [
+          "家庭房"
+        ],
+        "preferred_hotel_anchor": null,
+        "rooms": 2,
+        "room_type": 2
+      },
+      "total_cost": 4610.8,
+      "budget_repaired": false
+    },
+    "e20241028160944911300": {
+      "extracted_constraints": {
+        "budget_limit": 6800,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [],
+        "required_cuisines": [
+          "火锅"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": 2,
+        "room_type": 2
+      },
+      "total_cost": 4485.84,
+      "budget_repaired": true
+    },
+    "e20241028161026917449": {
+      "extracted_constraints": {
+        "budget_limit": 3500,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [],
+        "required_cuisines": [
+          "湖北菜"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": 2,
+        "room_type": 2
+      },
+      "total_cost": 3367.79,
+      "budget_repaired": false
+    },
+    "e20241028160956304302": {
+      "extracted_constraints": {
+        "budget_limit": 7000,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [
+          "东湖"
+        ],
+        "required_attraction_types": [
+          "公园",
+          "自然风光"
+        ],
+        "required_cuisines": [],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": 1,
+        "room_type": 1
+      },
+      "total_cost": 4369.47,
+      "budget_repaired": false
+    },
+    "e20241028161054093646": {
+      "extracted_constraints": {
+        "budget_limit": 3000,
+        "low_budget": false,
+        "intercity_mode": "any",
+        "innercity_mode": "any",
+        "required_attraction_names": [],
+        "required_attraction_types": [],
+        "required_cuisines": [
+          "湖北菜"
+        ],
+        "required_hotel_features": [],
+        "preferred_hotel_anchor": null,
+        "rooms": 1,
+        "room_type": 2
+      },
+      "total_cost": 2626.06,
+      "budget_repaired": false
+    }
+  }
+}
