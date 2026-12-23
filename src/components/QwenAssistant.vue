@@ -57,10 +57,10 @@ if (restoredMessages.length !== memory.value.messages.length) {
 }
 const suggestions = ['从黄鹤楼去武汉站，坐公交地铁，尽量少走路', '武汉现在有什么热点', '从黄鹤楼去武汉大学附近充电桩', '今天限行吗'];
 const starterCards = [
-  { icon: 'bus', title: '沿线顺路美食 + 路线走廊', description: '空间缓冲区 · 路线高亮点位', prompt: '从黄鹤楼去武汉站沿线800米内有哪些口碑餐厅？请在地图上标出来。' },
-  { icon: 'bolt', title: '30分钟公交可达圈探索', description: '真实路网等时圈 · 免预约景点', prompt: '从光谷广场出发坐地铁30分钟内可达哪些免预约景点？请在地图标出来。' },
-  { icon: 'globe', title: '武汉实时动态城市脉搏', description: '高德 TMC 实时路况 + 天气 + AQI', prompt: '武汉现在实时路况堵不堵？看看跨江拥堵、天气、空气质量和限行。' },
-  { icon: 'route', title: '规划两天武汉行程', description: 'StateGraph · 反思质检与预算分档', prompt: '请规划从明天开始的武汉两日游，一个人，偏好历史文化，团队预算800元，节奏适中，从首个景点开始，坐公交地铁。' }
+  { icon: 'bolt', title: '⚡ 新能源超充站空间选址 + ROI 精算', description: '真实竞品排斥 · 10分钟辐射圈 · 湖北分时电价 · HITL审批', prompt: '帮我在光谷软件园、徐东商圈、沌口经开永旺三个板块选一个12枪120kW超充站地址，总预算150万以内，回本不超过30个月，800米内竞品不超过6个。' },
+  { icon: 'route', title: '☕ 连锁咖啡门店选址 + 竞品分析', description: '500m竞品密度 · 写字楼/地铁代理 · 坪租敏感性模型', prompt: '我想在光谷软件园、楚河汉街、王家湾开一家45平连锁咖啡店，预算55万以内，要求回本不超过18个月，帮我做空间选址与财务评估。' },
+  { icon: 'bus', title: '30分钟公交可达圈探索', description: '真实路网等时圈 · 免预约景点标点', prompt: '从光谷广场出发坐地铁30分钟内可达哪些免预约景点？请在地图标出来。' },
+  { icon: 'globe', title: '武汉实时动态城市脉搏', description: '高德 TMC 实时路况 + 天气 + AQI', prompt: '武汉现在实时路况堵不堵？看看跨江拥堵、天气、空气质量和限行。' }
 ];
 const profileOpen = ref(false);
 const newPlaceName = ref('');
@@ -77,6 +77,7 @@ let disposed = false;
 const pendingRequests = new Set();
 
 const actionName = action => action?.label || ({
+  evaluate_site_selection: '空间选址与ROI精算',
   enter_city: '进入武汉', show_globe: '返回地球', fly_to: '定位地点', highlight_places: '地图批量标点高亮',
   set_map_style: '切换底图', toggle_3d: '调整三维建筑', set_view: '切换视角',
   show_facilities: '加载出行设施', toggle_traffic_layer: '切换路况拥堵图层', navigate: '规划路线', plan_trip: '生成出行方案', plan_itinerary: '规划多日行程', open_tool: '打开地图工具', clear_route: '清除路线',
@@ -178,7 +179,14 @@ async function postQwen(payload) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const controller = new AbortController();
     pendingRequests.add(controller);
-    const timeout = window.setTimeout(() => controller.abort(), 35 * 1000);
+    // Idle timeout, re-armed on every received chunk: a stream that keeps progressing is never cut off, while a
+    // stalled connection still fails. Must exceed the backend's worst case (stalled LLM call + 1 automatic retry ~ 32s).
+    const IDLE_TIMEOUT_MS = 50 * 1000;
+    let timeout = window.setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS);
+    const rearmTimeout = () => {
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS);
+    };
     streamingDraft.value = null;
     try {
       const response = await fetch('/api/qwen/stream', {
@@ -202,6 +210,7 @@ async function postQwen(payload) {
 
       while (true) {
         const { value, done } = await reader.read();
+        rearmTimeout();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
@@ -222,6 +231,7 @@ async function postQwen(payload) {
               const nodeLabels = {
                 supervisor_route: '主管路由分发中…',
                 memory_and_rag_enrich: '检索 5 表 RAG 与统一记忆…',
+                siting_specialist: '空间选址与投资精算专家勘察中…',
                 commute_specialist: '多约束出行决策专家推理中…',
                 map_specialist: '空间探索与可视化专家推理中…',
                 city_intel_specialist: '武汉知识与情报专家推理中…',
@@ -257,15 +267,22 @@ async function postQwen(payload) {
       window.clearTimeout(timeout);
     }
   }
-  if (lastError?.name === 'AbortError') throw new Error('智能体响应超时，请稍后重试');
+  if (lastError?.name === 'AbortError') throw new Error('智能体响应超时：上游大模型长时间无响应（已自动重试），请稍后再试');
   if (/fetch|network/i.test(lastError?.message || '')) throw new Error('智能体服务连接失败，请确认本地服务仍在运行');
   throw lastError || new Error('助手暂不可用');
 }
 
+// Only recent, conversational turns go to the model. Proactive city alerts, errors and tool-progress stubs are noise;
+// replaying long past answers makes the model imitate them (slower, costlier). Older context lives in memory/RAG.
+const HISTORY_LIMIT = 8;
+const HISTORY_ASSISTANT_CHARS = 600;
 const historyMessages = () => messages.value
-  .filter(message => !message.error && !message.actionRuns?.length && !/^正在为你(?:查询|执行|规划|生成|搜索)/.test(message.content || ''))
-  .slice(-20)
-  .map(({ role, content: text }) => ({ role, content: text }));
+  .filter(message => !message.error && !message.proactive && !message.actionRuns?.length && !/^正在(?:为你|为您|执行[：:]?|查询|规划|生成|搜索)/.test((message.content || '').trim()))
+  .slice(-HISTORY_LIMIT)
+  .map(({ role, content: text }) => ({
+    role,
+    content: role === 'assistant' && text.length > HISTORY_ASSISTANT_CHARS ? `${text.slice(0, HISTORY_ASSISTANT_CHARS)}…` : text
+  }));
 
 function buildAgentContext() {
   return {

@@ -419,14 +419,22 @@ async function highlightPlacesOnMap(args = {}) {
       summary: String(p?.summary || '').trim()
     }))
     .filter(p => p.name && Number.isFinite(p.lng) && Number.isFinite(p.lat))
-    .slice(0, 8);
+    .slice(0, 14);
   if (!places.length || !map.value) throw new Error('没有可标点的有效空间坐标');
   ensureCityMode();
   markers.splice(0).forEach(marker => marker.remove());
   markerRef.value?.clearAllMarkers?.();
   clearSpatialOverlayLayers();
 
-  const catColors = { attraction: '#168ca9', food: '#d97706', hotel: '#6366f1', other: '#0f766e' };
+  const catColors = {
+    attraction: '#168ca9',
+    food: '#d97706',
+    hotel: '#6366f1',
+    candidate: '#0f766e',
+    competitor: '#dc2626',
+    host: '#2563eb',
+    other: '#0f766e'
+  };
   const bounds = new mapboxgl.LngLatBounds();
 
   // Optional real road corridor polyline overlay (GCJ-02 -> WGS-84)

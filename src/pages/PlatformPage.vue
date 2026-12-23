@@ -6,6 +6,7 @@ import SceneViewer3D from '@/components/SceneViewer3D.vue';
 import TopButtons from '@/components/TopButtons.vue';
 import TripPlanner from '@/components/TripPlanner.vue';
 import TravelStudio from '@/components/TravelStudio.vue';
+import SitingStudio from '@/components/SitingStudio.vue';
 import ViewControl from '@/components/ViewControl.vue';
 import { loadPerformanceMode, savePerformanceMode } from '@/utils/renderPreferences';
 import { executeCityQuery } from '@/utils/cityDataService';
@@ -18,8 +19,9 @@ const mapViewerRef = ref(null);
 const tripPlannerRef = ref(null);
 const assistantRef = ref(null);
 const itineraryRef = ref(null);
+const sitingRef = ref(null);
 
-const canvasMode = ref('none'); // 'none' | 'trip' | 'itinerary' | 'tools'
+const canvasMode = ref('none'); // 'none' | 'trip' | 'itinerary' | 'tools' | 'siting'
 const itineraryDay = ref(null);
 const itineraryMapActive = ref(false);
 
@@ -34,6 +36,7 @@ const livePulse = ref(null);
 const mapToolsOpen = computed(() => canvasMode.value === 'tools');
 const itineraryOpen = computed(() => canvasMode.value === 'itinerary');
 const tripOpen = computed(() => canvasMode.value === 'trip');
+const sitingOpen = computed(() => canvasMode.value === 'siting');
 
 async function loadLivePulse(refresh = false) {
   try {
@@ -105,11 +108,16 @@ function getAgentContext() {
     performanceMode: performanceMode.value,
     ...(mapViewerRef.value?.getAgentContext?.() || {}),
     trip: tripPlannerRef.value?.getTripContext(),
-    itinerary: itineraryRef.value?.getContext()
+    itinerary: itineraryRef.value?.getContext(),
+    siting: sitingRef.value?.getContext()
   };
 }
 
 async function handleAgentAction(action) {
+  if (action?.type === 'evaluate_site_selection') {
+    openSitingCanvas();
+    return sitingRef.value.runFromAssistant(action.args || {});
+  }
   if (action?.type === 'plan_itinerary') {
     openItinerary();
     return itineraryRef.value.generateFromAssistant(action.args);
@@ -162,6 +170,60 @@ function openTripCanvas() {
   canvasMode.value = 'trip';
 }
 
+function openSitingCanvas() {
+  if (!cityMode.value) locateWuhan();
+  itineraryMapActive.value = false;
+  canvasMode.value = 'siting';
+}
+
+async function handleFocusSitingCandidate(cand) {
+  if (!cand || !mapViewerRef.value) return;
+  const places = [
+    {
+      name: `【候选 #${cand.rank}】${cand.name}`,
+      lng: cand.gcj[0],
+      lat: cand.gcj[1],
+      category: 'candidate',
+      summary: `综合 ${cand.compositeScore} 分 · 中性回本 ${cand.financial?.tiers?.neutral?.paybackMonths ?? '不可行'} 个月 · 总投 ¥${cand.financial?.totalCapexWan} 万`
+    },
+    ...(cand.topCompetitors || []).slice(0, 6).map(c => ({
+      name: `竞品 · ${c.name}`,
+      lng: c.gcj[0],
+      lat: c.gcj[1],
+      category: 'competitor',
+      summary: `距候选点 ${c.distanceM}m · ${c.address || ''}`
+    })),
+    ...(cand.topHosts || []).slice(0, 3).map(h => ({
+      name: `载体 · ${h.name}`,
+      lng: h.gcj[0],
+      lat: h.gcj[1],
+      category: 'host',
+      summary: `可落地场地 · 距中心 ${h.distanceM}m`
+    })),
+    ...(cand.demandPins || []).slice(0, 3).map(d => ({
+      name: `${d.layerTag || '需求'} · ${d.name}`,
+      lng: d.gcj[0],
+      lat: d.gcj[1],
+      category: 'food',
+      summary: `客流/需求锚点 · 距中心 ${d.distanceM}m`
+    }))
+  ];
+  try {
+    await mapViewerRef.value.executeAgentAction({
+      type: 'highlight_places',
+      args: {
+        title: `选址勘察：${cand.name}（${cand.spatialMetrics?.isochroneMinutes || 10}分钟辐射圈）`,
+        places,
+        isochronePolygon: cand.coveragePolygon
+      }
+    });
+  } catch { /* ignore map transition races */ }
+}
+
+function askAboutSiting(prompt) {
+  assistantRef.value?.preparePrompt(prompt);
+}
+
 function activateRouteMap() {
   itineraryMapActive.value = false;
   if (canvasMode.value === 'itinerary') canvasMode.value = 'none';
@@ -173,6 +235,7 @@ function toggleCanvas(mode) {
     return;
   }
   if (mode === 'trip') return openTripCanvas();
+  if (mode === 'siting') return openSitingCanvas();
   if (!cityMode.value) locateWuhan();
   itineraryMapActive.value = false;
   canvasMode.value = 'tools';
@@ -209,6 +272,9 @@ function toggleCanvas(mode) {
     <ViewControl v-if="cityMode" @view-control="handleViewControl" />
 
     <div class="map-workspace-buttons">
+      <button type="button" class="map-tools-toggle" :class="{ active: sitingOpen }" :aria-expanded="sitingOpen" @click="toggleCanvas('siting')">
+        <AppIcon name="bolt" :size="15" />空间选址决策
+      </button>
       <button type="button" class="map-tools-toggle" :class="{ active: tripOpen }" :aria-expanded="tripOpen" @click="toggleCanvas('trip')">
         <AppIcon name="route" :size="15" />出行规划
       </button>
@@ -217,6 +283,13 @@ function toggleCanvas(mode) {
       </button>
     </div>
 
+    <SitingStudio
+      v-show="sitingOpen"
+      ref="sitingRef"
+      @close="canvasMode = 'none'"
+      @focus-candidate="handleFocusSitingCandidate"
+      @ask-about-siting="askAboutSiting"
+    />
     <TripPlanner
       v-show="tripOpen"
       ref="tripPlannerRef"

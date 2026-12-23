@@ -1,25 +1,26 @@
 # 武汉城市智能体（Wuhan City Agent · 3D Digital Twin）
 
 ![Architecture](https://img.shields.io/badge/Architecture-Unified%20Supervisor%20StateGraph-0f766e)
-![Agents](https://img.shields.io/badge/Multi--Agent-1%20Supervisor%20%2B%204%20Specialists%20%2B%20Critic-168ca9)
+![Agents](https://img.shields.io/badge/Multi--Agent-1%20Supervisor%20%2B%205%20Specialists%20%2B%20Critic-168ca9)
+![B2B](https://img.shields.io/badge/B2B%20Decision-EV%20%26%20Retail%20Site%20Selection%20ROI-0d9488)
 ![RAG](https://img.shields.io/badge/Hybrid%20RAG-5--Table%20SQLite%20(1%2C184%20Places)-2563eb)
 ![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%202025--06--18-7c3aed)
-![Observability](https://img.shields.io/badge/Tracing-OpenTelemetry%20%2B%20SQLite%20Cost-d97706)
-![Eval](https://img.shields.io/badge/Eval-53%20Unit%20%7C%2014%20TDAD%20%7C%206%20Multi--Turn-16a34a)
+![Eval](https://img.shields.io/badge/Eval-106%20Unit%2FAPI%20%7C%20ChinaTravel%2093.3%25-16a34a)
 
-> **一句话定位**：面向武汉市智慧出行与空间探索场景的 **WebGIS 3D 数字孪生 + 统一多智能体编排平台**。  
-> 系统将 **1 个主管编排智能体 + 4 个均衡领域专家 + 1 个共享质检反思智能体** 收口到同一套自研持久化 Python `StateGraph` 运行时，共享 **5 表时空混合 RAG（1,184 条真实武汉实体）、临时/稳定分层长期记忆、真实路网空间推理（路线走廊缓冲区 / 等时圈）、高德 5 通道 TMC 实时动态数据源、标准 Streamable HTTP MCP 协议、OpenTelemetry + SQLite 成本追踪与完整消融/多轮评测体系**。
+> **一句话定位**：面向武汉市 **B 端商业选址 / 新能源超充站投资决策** 与智慧出行的 **WebGIS 3D 数字孪生 + 统一多智能体编排平台**。  
+> 系统将 **1 个主管编排智能体 + 5 个领域专家（含 B 端空间选址与投资精算专家）+ 1 个共享质检反思智能体** 收口到同一套自研持久化 Python `StateGraph` 运行时，共享 **5 表时空混合 RAG（1,184 条真实武汉实体 + 湖北分时电价/商业选址政策库）、临时/稳定分层长期记忆、真实路网空间推理（路线走廊缓冲区 / 等时圈 / 竞品去重勘察）、高德 5 通道 TMC 实时动态数据源、确定性三档财务 ROI 与三态硬约束门控、HITL 人工踏勘审批与 Checkpoint 回滚、标准 Streamable HTTP MCP 协议与 OpenTelemetry 追踪体系**。
 
 ### 核心量化指标一览
 
 | 维度 | 实测结果 | 验证方式 |
 | :--- | :--- | :--- |
+| **B 端选址实时勘察与 ROI 精算** | 并发探查高德真实竞品/载体/写字楼/住宅 + 确定性三档敏感性 ROI + 三态无解门控（`unsat` 拒绝编造）+ HITL 踏勘重算 Diff 与 Checkpoint 回滚 | [test_siting.py](server/test_siting.py) |
 | **工具裁剪 Token 节省** | 每轮工具 Schema Token `2,301 → 702.9`（**-69.5%**），16 轮成本 **-51.2%** | [ablation_eval.py](server/eval/ablation_eval.py) |
-| **路由与跨领域工具隔离** | 4 专家路由准确率 **100%**，跨领域工具防误触隔离 **100%**（0 Badcase） | [metrics_report.json](server/eval/metrics_report.json) |
+| **路由与跨领域工具隔离** | 多专家路由准确率 **100%**，跨领域工具防误触隔离 **100%**（0 Badcase） | [metrics_report.json](server/eval/metrics_report.json) |
 | **5 表混合 RAG 事实增益** | 武汉真实票价 / 闭馆 / 预约 / 非正餐过滤准确度 **0% → 100%（12/12）** | [ablation_eval.py](server/eval/ablation_eval.py) |
-| **路径防折返空间优化** | 走廊锚点 + 2-opt 顺路优化，行程折返总距离 `4,471m → 2,886m`（**-35.5%**） | [eval_travel.py](server/eval_travel.py) |
-| **多轮指代与抗记忆污染** | 跨轮实体承接 + 临时伴游偏好隔离 **6/6（100%）**，0 记忆污染 | [multi_turn_eval.py](server/eval/multi_turn_eval.py) |
-| **工程回归保障** | Python 单测 **53/53** + Node 单测 **27/27** + 平台 TDAD **14/14** 全部通过 | 自动化测试套件 |
+| **长会话防卡死与响应提速** | 历史压缩 + 进度占位语过滤 + 持久连接复用 + 首字节重试，20 条长历史单轮 `19.9s（卡死）→ ~2.0s` | [test_history_compaction.py](server/test_history_compaction.py) |
+| **外部权威基准（ChinaTravel 武汉）** | 未修改官方校验器盲测 **93.33%（14/15，human 9/9）** vs 纯 LLM 基线 **0%（0/15）** | [chinatravel_wuhan_report.json](server/eval/chinatravel_wuhan_report.json) |
+| **工程回归保障** | Python 单测 **73/73** + Node 单测 **33/33**（共 **106/106**）+ 平台 TDAD **14/14** 全部通过 | `pnpm test:all` |
 
 ---
 
@@ -38,10 +39,12 @@ flowchart LR
         Shared --> S2["map_specialist<br/>空间探索与 3D 可视化专家"]
         Shared --> S3["city_intel_specialist<br/>武汉知识与实时情报专家"]
         Shared --> S4["itinerary_specialist<br/>多日行程与行中应变专家"]
-        S1 & S2 & S3 & S4 --> Critic["③ response_critic_guardrail（共享质检反思）<br/>空承诺 Reflexion 重试 · Grounding 接地核验<br/>闭馆安全兜底 · 真实路网几何自动挂载"]
+        Shared --> S5["siting_specialist<br/>B 端空间选址与投资精算专家"]
+        S1 & S2 & S3 & S4 & S5 --> Critic["③ response_critic_guardrail（共享质检反思）<br/>空承诺 Reflexion 重试 · Grounding 接地核验<br/>闭馆安全兜底 · 真实路网几何自动挂载"]
     end
 
     S4 -. "下钻多日行程子图" .-> Travel["Multi-Day Travel StateGraph<br/>4 档预算 · 6 片区聚类 · 5 维 Rubric 反思 · HITL · 终止门 · 元认知"]
+    S5 -. "下钻 B 端选址引擎" .-> Siting["Spatial Siting & ROI Engine<br/>高德多图层勘察 · 确定性三档 ROI · 三态门控 · HITL 踏勘回滚"]
     Py <--> RAG["5 表 SQLite 时空混合 RAG<br/>1,184 实体 · 382 走廊边 · 1,193 向量 · 分层记忆 · 负反馈"]
     Edge <--> MCP["Streamable HTTP MCP Server :8003<br/>10 Tools · 9 Resources · 1 Prompt"]
     MCP <--> RAG
@@ -107,7 +110,8 @@ sequenceDiagram
 | **专家 2：空间探索与 3D 可视化** | `map_agent`<br/>`map_specialist` | 地图/底图/3D/视角、片区探索对比、沿线/沿途/顺路、N 分钟可达圈/等时圈、在地图标出来 | 执行 **沿真实路线缓冲区检索**、**真实路网 N 分钟等时圈分析** 与片区走廊探索，调用 `highlight_places` 在 3D 地图绘制路线走廊/等时圈多边形 + 编号标点 | `highlight_places`、`fly_to`、`enter_city`、`show_globe`、`set_map_style`、`toggle_3d`、`set_view`、`show_facilities`、`toggle_traffic_layer`、`open_tool`、`search_place` | `places_fact` 真实坐标 + `place_relations` 走廊 + 自动挂载真实路网几何 |
 | **专家 3：武汉知识与实时情报** | `city_intel_agent`<br/>`city_intel_specialist` | 门票/票价、预约、闭馆、开放时间、美食/招牌菜、实时路况/城市脉搏、天气/AQI/限行、热点新闻、记住偏好 | **本地 RAG 事实优先**回答景点/餐饮/酒店规则；自动融合 **高德 5 通道 TMC + 天气 + Open-Meteo AQI/降水** 实时脉搏；热点走联网搜索带 `[1][2]` 来源 | `query_weather`、`query_air_quality`、`query_restriction`、`query_traffic`、`toggle_traffic_layer`、`query_city_web`、`update_memory`、`call_external_tool` | FTS5+向量 RRF 检索 + 实时城市脉搏 + 分层记忆同步 |
 | **专家 4：多日行程与行中应变** | `itinerary_agent`<br/>`itinerary_specialist` | 多日/几日游/1-5 天游、旅游规划、确认骨架、第 X 天替换站点、延误重排 | 条件槽位追问并下钻多日行程 `StateGraph` 子图，支持 HITL 人工确认、局部换点与行中延误重排 | `plan_itinerary`、`confirm_itinerary`（仅 draft）、`replace_itinerary_stop`、`delay_itinerary`（仅 confirmed）、`query_weather` | 复用 5 表 RAG、统一记忆与删点负反馈降权表 |
-| **共享质检与反思智能体** | `Critic & Guardrail`<br/>`response_critic_guardrail` + `critic_review` | **全量后置必经节点**（4 专家共享） | ① 空承诺检测 + `tool_choice="required"` 反思重试；② 全量回复 `groundingScore` 审计；③ 终态漏报目的地今日闭馆自动安全兜底；④ 自动挂载高德折线/等时圈多边形防坐标幻觉 | — | 输出 `grounding`、`commuteAudit`、`carriedOverEntities` 至前端徽章 |
+| **专家 5：B 端空间选址与投资精算** | `siting_agent`<br/>`siting_specialist` | 选址、布点、建超充站/充电站、开咖啡店/茶饮店、回本周期、坪租、ROI、竞品密度 | 联动高德多图层空间勘察、确定性五维评分、三档财务敏感性 ROI 与三态无解门控，直接驱动左侧 `SitingStudio` 与 3D 地图辐射圈/竞品标点 | `evaluate_site_selection`、`highlight_places`、`fly_to`、`query_city_web` | 湖北分时电价/选址政策知识库 + `siting_checkpoints.db` HITL 审批回滚 |
+| **共享质检与反思智能体** | `Critic & Guardrail`<br/>`response_critic_guardrail` + `critic_review` | **全量后置必经节点**（5 专家共享） | ① 空承诺检测 + `tool_choice="required"` 反思重试；② 全量回复 `groundingScore` 审计；③ 终态漏报目的地今日闭馆自动安全兜底；④ 自动挂载高德折线/等时圈多边形防坐标幻觉 | — | 输出 `grounding`、`commuteAudit`、`carriedOverEntities` 至前端徽章 |
 
 > **非 LLM 辅助自动化模块**：前端主动巡检器 [src/utils/cityEventMonitor.js](src/utils/cityEventMonitor.js) 每 3 分钟按规则轮询路况与 AQI，基于冷却和阈值主动告警，不消耗大模型 Token。
 
@@ -161,13 +165,22 @@ flowchart LR
 - **9 个 Resources**：`wuhan://rag/status`、`wuhan://city/live_pulse`、`wuhan://zones/{zone}/places`（6 片区）、`wuhan://users/{user_id}/memory`。
 - **1 个 Prompt**：`wuhan_itinerary_brief`。
 
+### 4.5 B 端「空间选址与投资决策 Agent」（新能源超充站 & 连锁茶饮/咖啡）
+
+位于 [server/siting.py](server/siting.py)、[server/api_siting.py](server/api_siting.py) 与 [src/components/SitingStudio.vue](src/components/SitingStudio.vue)，将城市数字孪生从通用聊天问答升级为企业级空间投资决策工作台：
+
+- **多图层高德实时勘察 + 空间去重聚类**：针对武汉 8 大预置核心板块或任意自定义点位，并发拉取高德 v5 竞品（`011100` 充电站 / `050500` 茶饮咖啡，75m 同场站子 POI 自动去重聚类）、物理可落地载体（`150900` 停车场 / 商圈底商）、写字楼、住宅、购物中心、地铁站与实时主干道拥堵指数，内置 QPS 并发门控与 15 分钟图层缓存。
+- **确定性五维评分 + 三档财务敏感性 ROI（零 LLM 算账）**：纯 Python 确定性计算 CAPEX 拆解、固定成本及 **保守 / 中性 / 乐观** 三档产出、月净现金流、静态回本周期与年化 ROI，口径直接溯源 **《鄂发改价管〔2024〕77号》** 与 **武汉夏季 14:00–17:00 低谷「三小时挪移」** 官方政策。
+- **三态硬约束门控（绝不编造达标方案）**：严格区分 `approved_candidate`（绿灯立项）、`needs_tradeoff`（达标需踏勘）与 `unsat`（预算 / 回本周期 / 竞品上限无解时输出逐项冲突诊断及一键松弛建议）。
+- **HITL 人工现场踏勘与 Checkpoint 回滚**：前端 3 标签页工作台（`1. 参数配置` / `2. 选址榜单` / `3. ROI 与踏勘`）支持录入现场实测车位月租、箱变增容费与日产出，实时重算前后 Diff、批准立项/驳回重筛并持久化至 `SQLiteCheckpointer`，随时一键回滚至历史版本；点击候选板块同步在 3D 地图渲染覆盖圈、竞品红标与载体蓝标。
+
 ---
 
 ## 五、评测体系、可观测性与实测消融实验
 
 ### 5.1 三层工程评测 + 可观测闭环
 
-- **第一层（确定性单测）**：Python **56 项**（`test_memory_multiturn_eval.py`、`test_spatial.py`、`test_supervisor_graph.py`、`test_critic_and_mcp.py`、`test_rag.py`、`test_travel.py`、`test_state_graph.py`、`test_api_hardening.py`）+ Node **33 项**（`tests/*.test.mjs`，含网关鉴权/限流/SSE 断连取消的集成测试）。
+- **第一层（确定性单测，共 106 项）**：Python **73 项**（`test_siting.py`、`test_history_compaction.py`、`test_memory_multiturn_eval.py`、`test_spatial.py`、`test_supervisor_graph.py`、`test_critic_and_mcp.py`、`test_rag.py`、`test_travel.py`、`test_state_graph.py`、`test_api_hardening.py`）+ Node **33 项**（`tests/*.test.mjs`，含网关鉴权/限流/SSE 断连取消与 `/api/siting` 安全分类测试）。
 - **第二层（任务与多轮评测）**：
   - 全平台 4-Agent TDAD 基准：[server/eval_agent_platform.py](server/eval_agent_platform.py)（**14/14，100%**）
   - 多轮指代承接与抗记忆污染：[server/eval/multi_turn_eval.py](server/eval/multi_turn_eval.py)（**6/6，100%**）
@@ -189,7 +202,7 @@ python -m server.eval_agent_platform
 # 运行消融对照实验 + 多轮指代/抗污染评测 + Badcase/成本报告
 python -m server.eval.ablation_eval
 
-# 运行全部 Python 单元测试（56 项；自动选择带依赖的解释器，可用 PYTHON=... 覆盖）
+# 运行全部 Python 单元测试（73 项；自动选择带依赖的解释器，可用 PYTHON=... 覆盖）
 pnpm test:py
 
 # 运行 Node 网关与前端工具单元测试（33 项）
@@ -230,6 +243,9 @@ pnpm test:all
 5. **坑 5：架构割裂 + 消融实验自动揪出 2 处隐蔽路由缺陷**
    - **根因**：初版仅多日行程具备 StateGraph/RAG/Critic；首次运行消融 `BadcaseCollector` 时立刻暴露“多日游提公交误拉 `commute_agent`”与“把第一天的餐厅换成…”漏路由两处真 Bug。
    - **修复**：重构为统一 Python Supervisor `StateGraph` 单运行时，并一次性修复路由规则，路由准确率与跨领域工具隔离双双达到 **100%**。
+6. **坑 6：长对话后模型响应暴涨至 ~20s 且反复卡死在「正在执行：规划并比较路线。」**
+   - **根因**：浏览器历史里混入了早期助手进度占位语和连续 AQI 告警，导致模型模仿旧历史只输出占位句而不触发 `tool_calls`；同时每次请求都新建 TLS 连接且流式读超时过长。
+   - **修复**：实现 `compact_history` 上下文裁剪与进度占位语过滤、扩展空承诺正则触发 Reflexion 重试、改为持久保活 `httpx.AsyncClient` + 显式关闭 `enable_thinking` + 首字节超时单次重试，实测 20 条脏历史单轮耗时从 **`19.9s`（卡死）降至 `~2.0s`** 并稳定触发工具调用。
 
 ---
 
@@ -249,6 +265,8 @@ pnpm test:all
 | `/api/agent/memory` / `/api/agent/memory/sync` | `GET` / `POST` | 统一 SQLite 分层记忆查询与前端画像同步 |
 | `/api/agent/traces` / `/api/agent/traces/report` | `GET` | OpenTelemetry SQLite 持久化 Span 追踪与 P50/P95/Token/CNY 成本报表 |
 | `/api/agent/threads` / `/api/agent/threads/{id}/history` | `GET` | 对话 Supervisor 状态图 Checkpoint 历史 |
+| `/api/siting/catalog` / `/api/siting/evaluate` | `GET` / `POST` | B 端选址场景目录与高德多图层勘察 + 确定性三档 ROI + 三态硬约束门控评估 |
+| `/api/siting/hitl` / `/api/siting/rollback` / `/api/siting/threads` | `POST` / `GET` | HITL 现场踏勘覆写重算 Diff、立项审批/驳回与 SQLite Checkpoint 历史回滚 |
 | `/api/travel/draft/stream` / `/api/travel/confirm/stream` | `POST` | 多日行程骨架生成（含 Critic/Reflexion）与 HITL 确认后算路校验 SSE |
 | `/api/travel/rag/{status,search,nearby,ingest,memory,feedback}` | `GET` / `POST` | 5 表混合 RAG 检索、周边按价选点、入库与负反馈接口 |
 | `/mcp`（`:8003`） | `POST` | Streamable HTTP MCP 服务端 |
@@ -258,7 +276,9 @@ pnpm test:all
 ```text
 .
 ├─ server/
-│  ├─ supervisor_graph.py       # 统一 Python Supervisor StateGraph（1+4+1 核心智能体 + 多轮指代承接）
+│  ├─ supervisor_graph.py       # 统一 Python Supervisor StateGraph（1+5+1 核心智能体 + 历史压缩 + 多轮指代承接）
+│  ├─ siting.py                 # B 端商业选址/超充站布点引擎（高德多图层勘察 + 确定性三档 ROI + 三态门控 + HITL 回滚）
+│  ├─ api_siting.py             # `/api/siting/*` 选址评估、HITL 踏勘审批与 Checkpoint 回滚路由
 │  ├─ spatial.py                # 沿真实路线缓冲区检索、真实路网等时圈与高德 5 通道 TMC 实时城市脉搏
 │  ├─ travel.py                 # FastAPI 应用装配 + 多日行程 StateGraph 子图与 `/api/travel/*` 行程路由
 │  ├─ api_agent.py              # `/api/agent/*`、`/api/qwen*` 统一智能体路由（对话/SSE/追踪/记忆/空间工具）
@@ -270,17 +290,17 @@ pnpm test:all
 │  ├─ mcp_server.py             # 标准 Streamable HTTP MCP Server（10 Tools / 9 Resources / 1 Prompt）
 │  ├─ telemetry.py              # OpenTelemetry + SQLite 持久化 Span 追踪与 P50/P95/CNY 成本报表
 │  ├─ eval/                     # 消融对照（ablation_eval）、多轮评测（multi_turn_eval）、ChinaTravel 武汉基准（chinatravel_wuhan_eval）、cost 与 badcase 归因
-│  ├─ gateway.mjs               # 薄 Node.js 边缘网关（静态托管 + 对 /api/agent|travel 代理统一鉴权限流 + 断连取消上游）
+│  ├─ gateway.mjs               # 薄 Node.js 边缘网关（静态托管 + 对 /api/agent|travel|siting 代理统一鉴权限流 + 断连取消上游）
 │  ├─ cityGateway.mjs           # 边缘安全中间件、高德/天行 Key 隔离代理、MCP 客户端与联网搜索
 │  ├─ securityAndMetrics.mjs    # Origin/Token 校验、IP 限流、每日配额与运行指标
 │  ├─ eval_agent_platform.py    # 全平台 4-Agent TDAD 离线评测（14 项）
 │  ├─ eval_travel.py            # 多日行程专项 TDAD 评测（7 项）
 │  ├─ scripts/import_chinatravel.py  # ChinaTravel-Sandbox 真实数据导入与纠偏脚本
-│  ├─ data/                     # wuhan_knowledge.json（2026 官方核验）+ chinatravel_wuhan.json
-│  └─ test_*.py                 # 56 项后端单元测试
+│  ├─ data/                     # wuhan_knowledge.json（2026 官方核验 + 湖北分时电价/选址政策）+ chinatravel_wuhan.json
+│  └─ test_*.py                 # 73 项后端单元测试（含选址 ROI/HITL 与历史压缩防卡死测试）
 ├─ src/
-│  ├─ components/               # QwenAssistant（接地/指代/临时场景徽章）、SceneViewer3D（走廊/等时圈渲染）、BannerBar（实时脉搏）、TravelStudio 等
-│  ├─ pages/                    # PlatformPage 极简主工作台（出行规划 + 空间图层）
+│  ├─ components/               # SitingStudio（B 端选址 3 标签页工作台）、QwenAssistant、SceneViewer3D、BannerBar、TravelStudio 等
+│  ├─ pages/                    # PlatformPage 极简主工作台（空间选址决策 + 出行规划 + 空间图层）
 │  └─ utils/                    # 高德代理、城市巡检器、统一记忆、动作互斥与地图工具
 ├─ tests/                       # 33 项 Node 网关（含鉴权/限流/SSE 集成）与地图单元测试
 ├─ scripts/                     # test-py.sh（统一 Python 测试入口）、setup-chinatravel.sh（外部基准一键准备）

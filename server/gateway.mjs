@@ -153,7 +153,7 @@ export function createGatewayServer(env, { distDir: distDirOption = path.join(RO
       return sendJson(res, 400, { error: '请求地址无效' })
     }
 
-    if (pathname.startsWith('/api/travel') || pathname.startsWith('/api/agent')) {
+    if (pathname.startsWith('/api/travel') || pathname.startsWith('/api/agent') || pathname.startsWith('/api/siting')) {
       if (!enforceGuard(req, res, pathname)) return
       return proxyToTravel(req, res)
     }

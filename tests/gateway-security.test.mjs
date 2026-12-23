@@ -80,6 +80,9 @@ test('classifyApiRequest：健康检查公开，LLM 接口走严格桶并消耗�
   assert.deepEqual(classifyApiRequest('POST', '/api/travel/draft/stream'), { guarded: true, tier: 'llm', consumeQuota: true })
   assert.deepEqual(classifyApiRequest('POST', '/api/travel/rag/ingest'), { guarded: true, tier: 'standard', consumeQuota: false })
   assert.deepEqual(classifyApiRequest('GET', '/api/agent/city/pulse'), { guarded: true, tier: 'standard', consumeQuota: false })
+  assert.deepEqual(classifyApiRequest('GET', '/api/siting/catalog'), { guarded: false, tier: 'standard', consumeQuota: false })
+  assert.deepEqual(classifyApiRequest('POST', '/api/siting/evaluate'), { guarded: true, tier: 'standard', consumeQuota: false })
+  assert.deepEqual(classifyApiRequest('POST', '/api/siting/hitl'), { guarded: true, tier: 'standard', consumeQuota: false })
 })
 
 test('限流按真实连接 IP 计数：默认忽略客户端伪造的 X-Forwarded-For，仅 TRUST_PROXY 时取最右侧可信跳', () => {

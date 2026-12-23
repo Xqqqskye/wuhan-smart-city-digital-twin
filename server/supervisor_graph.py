@@ -32,6 +32,74 @@ from server.telemetry import trace_span
 
 logger = logging.getLogger("travel.supervisor")
 
+# Upstream LLM timeouts. One flat `timeout=35` applied to connect/read/pool alike, so a stalled DashScope
+# connection hung the whole turn for 35s - exactly the browser's abort window - and users only saw a generic
+# "timeout". Fail fast on connect / first-token stalls and retry once while nothing has been emitted yet.
+QWEN_STREAM_TIMEOUT = httpx.Timeout(connect=5.0, read=18.0, write=10.0, pool=5.0)
+QWEN_CALL_TIMEOUT = httpx.Timeout(connect=5.0, read=25.0, write=10.0, pool=5.0)
+_STALL_ERRORS = (httpx.ConnectTimeout, httpx.ConnectError, httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError)
+_CONNECT_ERRORS = (httpx.ConnectTimeout, httpx.ConnectError)
+_PROGRESS_STUB_RE = re.compile(r"^正在(?:为你|为您|执行[：:]?|查询|规划|生成|搜索)")
+
+# Chat-history budget. The model imitates what it sees: replaying 20 long past answers made it emit 351 tokens
+# (8.8s) instead of 63 (2.3s) for the same question, and replaying `"正在执行：..."` progress stubs caused the
+# model to imitate them as plain text with zero tool calls. Long-term facts live in memory/RAG, not raw transcript.
+HISTORY_MAX_MESSAGES = 8
+HISTORY_ASSISTANT_MAX_CHARS = 600
+HISTORY_USER_MAX_CHARS = 2000
+
+
+def compact_history(raw_messages: list[Any]) -> list[dict[str, str]]:
+    """Keep the recent turns only; drop progress stubs, shorten past assistant answers, never the latest user request."""
+    valid = [
+        m for m in raw_messages
+        if isinstance(m, dict)
+        and m.get("role") in {"user", "assistant"}
+        and isinstance(m.get("content"), str)
+        and not (m.get("role") == "assistant" and _PROGRESS_STUB_RE.match(m["content"].strip()))
+    ][-HISTORY_MAX_MESSAGES:]
+    last_user_idx = max((i for i, m in enumerate(valid) if m["role"] == "user"), default=-1)
+    compact: list[dict[str, str]] = []
+    for i, m in enumerate(valid):
+        text = m["content"].strip()
+        if i == last_user_idx:
+            limit = 5000
+        elif m["role"] == "assistant":
+            limit = HISTORY_ASSISTANT_MAX_CHARS
+        else:
+            limit = HISTORY_USER_MAX_CHARS
+        if len(text) > limit:
+            text = text[:limit].rstrip() + "…"
+        compact.append({"role": m["role"], "content": text})
+    return compact
+
+
+_LLM_POOL_CLIENTS: dict[int, httpx.AsyncClient] = {}
+
+
+def _new_http_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
+    """Factory seam so tests can inject an `httpx.MockTransport`."""
+    return httpx.AsyncClient(
+        timeout=timeout,
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60.0),
+    )
+
+
+def _get_persistent_llm_client(timeout: httpx.Timeout) -> tuple[httpx.AsyncClient, bool]:
+    """Reuse a keep-alive AsyncClient per event loop to avoid ~700ms TLS handshakes on every turn.
+    Falls back to per-call `_new_http_client` when tests monkeypatch `_new_http_client`."""
+    if _new_http_client.__module__ != __name__ or getattr(_new_http_client, "__qualname__", "") != "_new_http_client":
+        return _new_http_client(timeout), True
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        return _new_http_client(timeout), True
+    client = _LLM_POOL_CLIENTS.get(loop_id)
+    if client is None or client.is_closed:
+        client = _new_http_client(timeout)
+        _LLM_POOL_CLIENTS[loop_id] = client
+    return client, False
+
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_AGENT_CHECKPOINT_DB = BASE_DIR / "agent_checkpoints.db"
 
@@ -112,6 +180,7 @@ TOOL_LABELS: dict[str, str] = {
     "query_traffic": "读取区域路况图层",
     "query_city_web": "联网检索城市情报",
     "update_memory": "更新用户画像记忆",
+    "evaluate_site_selection": "执行空间选址与ROI精算",
     "call_external_tool": "调用外部 MCP 服务",
 }
 
@@ -444,6 +513,27 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "evaluate_site_selection": {
+        "type": "function",
+        "function": {
+            "name": "evaluate_site_selection",
+            "description": "执行B端空间商业选址/新能源超充站布点评估：并发采集高德真实竞品、停车场/商圈载体、写字楼/小区/地铁需求代理与实时路况，计算5维评分、三档财务ROI回本周期、硬约束门控与3D地图辐射圈，并打开空间选址决策工作台。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "scenario": {"type": "string", "enum": ["ev_charging", "coffee_retail"], "description": "ev_charging=新能源超充站布点；coffee_retail=连锁茶饮/咖啡选址"},
+                    "candidates": {"type": "array", "items": {"type": "string"}, "description": "候选武汉板块列表，如 ['光谷软件园','徐东商圈','沌口经开永旺']"},
+                    "maxBudgetWan": {"type": "number", "description": "总投资预算上限（万元）"},
+                    "maxPaybackMonths": {"type": "number", "description": "静态回本周期上限（月）"},
+                    "exclusionRadiusM": {"type": "integer", "description": "竞品排斥半径（米），超充默认800，咖啡默认500"},
+                    "maxCompetitorsInRadius": {"type": "integer", "description": "排斥半径内允许的最大竞品数"},
+                    "gunCount": {"type": "integer", "description": "超充站枪数（默认12）"},
+                    "powerKw": {"type": "integer", "description": "单枪功率kW（默认120）"},
+                    "storeAreaSqm": {"type": "integer", "description": "商业门店面积㎡（默认45）"},
+                },
+            },
+        },
+    },
     "call_external_tool": {
         "type": "function",
         "function": {
@@ -463,6 +553,20 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
 
 
 SUB_AGENTS: dict[str, dict[str, Any]] = {
+    "siting_agent": {
+        "id": "siting_agent",
+        "label": "空间选址与投资精算专家",
+        "tools": ["evaluate_site_selection", "highlight_places", "fly_to", "query_city_web"],
+        "prompt": (
+            "你是武汉城市智能体统一状态图下的「空间选址与投资精算专家」（面向 B 端新能源超充站布点与连锁商业门店选址）。\n"
+            "职责：当用户提出充电站布点、超充建站、连锁咖啡/茶饮门店选址、竞品排斥分析或投资回本测算时，立即调用 evaluate_site_selection 工具，传入提取出的场景（ev_charging / coffee_retail）、候选板块、预算上限（万元）、回本上限（月）、排斥半径与竞品上限。\n"
+            "规则：\n"
+            "- 严禁手算或编造 CAPEX、月净现金流、竞品数量或回本周期，一切财务与空间数据必须由 evaluate_site_selection 确定性引擎计算后据实解读。\n"
+            "- 若工具返回 decisionMode='unsat'（硬约束冲突无解），必须如实说明冲突账单并引导用户选择松弛方向，绝不强行编造达标方案。\n"
+            "- 涉及政策依据时主动引用鄂发改价管〔2024〕77号分时电价与武汉夏季 14:00-17:00 低谷三小时挪移政策，并提醒线下踏勘核验（变压器容量/实际租金）。\n"
+            "- 简洁纯中文分段回答，不使用 Markdown 粗体（**）或标题（#）。"
+        ),
+    },
     "commute_agent": {
         "id": "commute_agent",
         "label": "多约束出行决策专家",
@@ -529,6 +633,13 @@ SUB_AGENTS: dict[str, dict[str, Any]] = {
 
 ROUTING_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
+        "siting_agent",
+        re.compile(
+            r"选址|布点|建站|开店|超充站.{0,12}(?:选址|布点|建|投资|回本|评估|对比)|"
+            r"充电站.{0,12}(?:选址|布点|建|投资|回本|评估|对比)|投资回收|回本周期|坪效|竞品排斥|候选板块|单枪"
+        ),
+    ),
+    (
         "itinerary_agent",
         re.compile(
             r"多日|行程|几日游|一日游|两日游|三日游|四日游|五日游|[1-5一二两三四五]天游|"
@@ -585,8 +696,8 @@ FINAL_SYNTHESIS_PROMPT = (
 )
 
 EMPTY_PROMISE_RE = re.compile(
-    r"(?:正在为你|马上为你|先为你|先帮你|立即为你|我去帮你|我先帮你|稍等|好的，我(?:现在|这就|马上))"
-    r".{0,24}(?:查询|搜索|检索|规划|定位|切换|打开|查看|获取|对比|加载|标点|执行)"
+    r"(?:正在为你|正在为您|正在执行[：:]?|马上为你|马上为您|先为你|先为您|先帮你|立即为你|我去帮你|我先帮你|稍等|好的，我(?:现在|这就|马上))"
+    r".{0,24}(?:查询|搜索|检索|规划|定位|切换|打开|查看|获取|对比|比较|加载|标点|执行|路线)"
 )
 
 SPATIAL_EXPLORE_RE = re.compile(
@@ -623,6 +734,10 @@ def route_deterministic(
     for agent_id, pattern in ROUTING_RULES:
         if pattern.search(text):
             matched.append(agent_id)
+
+    # Siting requests take clean precedence over commute/map when user asks for site selection
+    if "siting_agent" in matched:
+        matched = ["siting_agent"]
 
     # Prevent multi-day itinerary requests mentioning "坐公交地铁/开车" from falsely activating commute_agent
     if "itinerary_agent" in matched and "commute_agent" in matched and not re.search(r"从.{1,14}(?:去|到).{1,14}(?:怎么走|怎么去|路线|导航)", text):
@@ -740,6 +855,24 @@ def _normalise_action(name: str, args: dict[str, Any] | None, itinerary: dict[st
         if not places:
             return None
         clean = {"title": _clamp_text(raw.get("title"), 60) or "武汉空间检索点位", "places": places}
+    elif name == "evaluate_site_selection":
+        scenario = "coffee_retail" if raw.get("scenario") == "coffee_retail" else "ev_charging"
+        cands = raw.get("candidates")
+        if isinstance(cands, str):
+            cands = [x.strip() for x in cands.replace("，", ",").replace("、", ",").split(",") if x.strip()]
+        elif isinstance(cands, list):
+            cands = [_clamp_text(x, 40) for x in cands if str(x).strip()]
+        else:
+            cands = []
+        clean = {"scenario": scenario}
+        if cands:
+            clean["candidates"] = cands[:5]
+        for k in ("maxBudgetWan", "maxPaybackMonths", "exclusionRadiusM", "maxCompetitorsInRadius", "gunCount", "powerKw", "storeAreaSqm"):
+            if raw.get(k) is not None:
+                try:
+                    clean[k] = float(raw[k]) if k in ("maxBudgetWan", "maxPaybackMonths") else int(raw[k])
+                except (TypeError, ValueError):
+                    pass
     elif name == "confirm_itinerary":
         if not itinerary or itinerary.get("phase") != "draft":
             return None
@@ -919,18 +1052,34 @@ class UnifiedCitySupervisor:
             "messages": [*system_messages, *messages],
             "temperature": 0.2 if final_synthesis else 0.3,
             "max_tokens": 1200,
+            "enable_thinking": False,
         }
         if use_tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
             payload["parallel_tool_calls"] = True
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = None
+        for attempt in range(2):
+            client, should_close = _get_persistent_llm_client(QWEN_CALL_TIMEOUT)
+            try:
                 resp = await client.post(
                     f"{api_base}/chat/completions",
                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                     json=payload,
+                    timeout=QWEN_CALL_TIMEOUT,
                 )
+                break
+            except _CONNECT_ERRORS as exc:
+                if attempt == 0:
+                    logger.warning("Qwen call could not connect (%s); retrying once", type(exc).__name__)
+                    continue
+                return {"ok": False, "error": f"Qwen 连接超时（{type(exc).__name__}），请稍后重试"}
+            except Exception as exc:
+                return {"ok": False, "error": f"Qwen 请求失败：{exc!r}"}
+            finally:
+                if should_close:
+                    await client.aclose()
+        try:
             data = resp.json() if resp.content else {}
             if resp.status_code >= 400:
                 return {"ok": False, "error": data.get("error", {}).get("message") or f"Qwen 返回 {resp.status_code}"}
@@ -940,7 +1089,7 @@ class UnifiedCitySupervisor:
                 "usage": data.get("usage"),
             }
         except Exception as exc:
-            return {"ok": False, "error": f"Qwen 请求失败：{exc}"}
+            return {"ok": False, "error": f"Qwen 响应解析失败：{exc!r}"}
 
     async def _call_qwen_stream(
         self,
@@ -984,6 +1133,7 @@ class UnifiedCitySupervisor:
             "messages": [*system_messages, *messages],
             "temperature": 0.2 if final_synthesis else 0.3,
             "max_tokens": 1200,
+            "enable_thinking": False,
         }
         if use_tools:
             payload["tools"] = tools
@@ -993,13 +1143,16 @@ class UnifiedCitySupervisor:
         full_content = ""
         tool_map: dict[int, dict[str, Any]] = {}
         usage = None
-        try:
-            async with httpx.AsyncClient(timeout=35.0) as client:
+        for attempt in range(2):
+            received_any = False
+            client, should_close = _get_persistent_llm_client(QWEN_STREAM_TIMEOUT)
+            try:
                 async with client.stream(
                     "POST",
                     f"{api_base}/chat/completions",
                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                     json=payload,
+                    timeout=QWEN_STREAM_TIMEOUT,
                 ) as resp:
                     if resp.status_code >= 400:
                         raw_err = (await resp.aread()).decode("utf-8", errors="ignore")
@@ -1010,6 +1163,7 @@ class UnifiedCitySupervisor:
                         return {"ok": False, "error": msg}
 
                     async for line in resp.aiter_lines():
+                        received_any = True
                         trimmed = line.strip()
                         if not trimmed.startswith("data:"):
                             continue
@@ -1046,8 +1200,17 @@ class UnifiedCitySupervisor:
                                 entry["function"]["name"] += fn["name"]
                             if fn.get("arguments"):
                                 entry["function"]["arguments"] += fn["arguments"]
-        except Exception as exc:
-            return {"ok": False, "error": f"Qwen 流式连接失败：{exc}"}
+                break
+            except _STALL_ERRORS as exc:
+                if attempt == 0 and not received_any:
+                    logger.warning("Qwen stream stalled before the first byte (%s); retrying once", type(exc).__name__)
+                    continue
+                return {"ok": False, "error": f"Qwen 流式连接超时或中断（{type(exc).__name__}），请稍后重试"}
+            except Exception as exc:
+                return {"ok": False, "error": f"Qwen 流式连接失败：{exc!r}"}
+            finally:
+                if should_close:
+                    await client.aclose()
 
         tool_calls = [tool_map[k] for k in sorted(tool_map.keys())]
         msg_obj: dict[str, Any] = {"content": full_content}
@@ -1059,6 +1222,7 @@ class UnifiedCitySupervisor:
         g = StateGraph(checkpointer=self.checkpointer)
         g.add_node("supervisor_route", self._node_supervisor_route)
         g.add_node("memory_and_rag_enrich", self._node_memory_and_rag_enrich)
+        g.add_node("siting_specialist", self._node_specialist)
         g.add_node("commute_specialist", self._node_specialist)
         g.add_node("map_specialist", self._node_specialist)
         g.add_node("city_intel_specialist", self._node_specialist)
@@ -1070,6 +1234,7 @@ class UnifiedCitySupervisor:
         g.add_edge("supervisor_route", "memory_and_rag_enrich")
         g.add_conditional_edges("memory_and_rag_enrich", self._dispatch_specialist)
         for specialist_node in (
+            "siting_specialist",
             "commute_specialist",
             "map_specialist",
             "city_intel_specialist",
@@ -1085,6 +1250,7 @@ class UnifiedCitySupervisor:
         if len(sub_agents) > 1:
             return "coordinated_specialist"
         mapping = {
+            "siting_agent": "siting_specialist",
             "commute_agent": "commute_specialist",
             "map_agent": "map_specialist",
             "city_intel_agent": "city_intel_specialist",
@@ -1454,12 +1620,23 @@ class UnifiedCitySupervisor:
                 "restriction": lp.get("restriction"),
             }
 
+        # Trim redundant context fields already represented in `platform_bundle` / `tool_results` to keep prefill fast
+        compact_ctx = {k: v for k, v in context.items() if k not in ("connectors",)}
+        if isinstance(compact_ctx.get("memory"), dict):
+            mem = compact_ctx["memory"]
+            compact_ctx["memory"] = {
+                "profile": mem.get("profile") or {},
+                "recentActions": (mem.get("recentActions") or [])[-3:],
+            }
+        if tool_results and "trip" in compact_ctx:
+            compact_ctx.pop("trip", None)
+
         bj_str = _bj_now().strftime("%Y-%m-%d %H:%M:%S (周" + "一二三四五六日"[_bj_now().weekday()] + ")")
         system_messages = [
             {"role": "system", "content": route.get("systemPrompt", "")},
             {"role": "system", "content": f"当前北京时间：{bj_str}"},
             {"role": "system", "content": f"共享知识底座与多约束核验（来自本地 SQLite RAG + 统一记忆）：{json.dumps(platform_bundle, ensure_ascii=False)}"},
-            {"role": "system", "content": f"当前页面状态（只读）：{json.dumps(context, ensure_ascii=False)[:4000]}"},
+            {"role": "system", "content": f"当前页面状态（只读）：{json.dumps(compact_ctx, ensure_ascii=False)[:1800]}"},
         ]
         if tool_results:
             system_messages.append({"role": "system", "content": FINAL_SYNTHESIS_PROMPT if final_synthesis else CONTINUATION_PROMPT})
@@ -1637,11 +1814,7 @@ class UnifiedCitySupervisor:
         raw_messages = body.get("messages")
         if not isinstance(raw_messages, list):
             return {"status": 400, "error": "请输入问题"}
-        messages = [
-            {"role": m["role"], "content": str(m.get("content") or "")[:5000]}
-            for m in raw_messages[-16:]
-            if isinstance(m, dict) and m.get("role") in {"user", "assistant"} and isinstance(m.get("content"), str)
-        ]
+        messages = compact_history(raw_messages)
         if not messages:
             return {"status": 400, "error": "请输入问题"}
 

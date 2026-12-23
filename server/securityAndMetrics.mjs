@@ -10,7 +10,8 @@ const LLM_ROUTE_PATTERNS = [
 const PUBLIC_GET_PATTERNS = [
   /^\/api\/agent\/status$/,
   /^\/api\/qwen\/status$/,
-  /^\/api\/travel\/health$/
+  /^\/api\/travel\/health$/,
+  /^\/api\/siting\/catalog$/
 ]
 
 /**

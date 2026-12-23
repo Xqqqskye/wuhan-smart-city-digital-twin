@@ -663,6 +663,51 @@
       "verifiedAt": "2026-12-20",
       "effectiveStart": "2026-03-01",
       "effectiveEnd": "2027-04-30"
+    },
+    {
+      "id": "wh-chunk-ev-tariff-policy",
+      "parentDocId": "doc-wuhan-ev-policy",
+      "city": "武汉市",
+      "domain": "siting_policy",
+      "zone": "",
+      "season": "all",
+      "audience": ["enterprise", "siting"],
+      "title": "湖北省工商业分时电价与武汉公共充电站夏季低谷政策",
+      "text": "依据湖北省发改委《鄂发改价管〔2024〕77号》，执行代理购电的工商业电动汽车充换电设施实行尖峰/高峰/平段/低谷分时电价。武汉市在夏季迎峰度夏期间（7月1日-9月30日）对公共充换电设施实施“三小时挪移”专项政策：将原12:00-14:00低谷调整为平段，新增14:00-17:00为低谷时段（低谷延长至3小时），每度电较平段便宜约0.25元、较峰段便宜约0.50元，精准契合网约车与出租车午后补电高峰。公共充电服务费实行市场调节价，须严格价费分离、明码标价，武汉市区综合充电单价常见区间为0.8-1.5元/度。",
+      "tags": ["充电站", "选址", "分时电价", "鄂发改价管", "低谷电", "超充", "服务费", "网约车"],
+      "sourceTier": "official",
+      "sourceUrl": "https://www.wuhan.gov.cn/",
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "id": "wh-chunk-ev-siting-checklist",
+      "parentDocId": "doc-wuhan-ev-policy",
+      "city": "武汉市",
+      "domain": "siting_policy",
+      "zone": "",
+      "season": "all",
+      "audience": ["enterprise", "siting"],
+      "title": "武汉快充/超充站选址硬性核验与现场踏勘清单",
+      "text": "12枪120kW级别公共超充站落地前必须完成现场工程踏勘（HITL人工核验）：① 变压器冗余容量需≥630kVA（若需新建箱变增容，CAPEX将增加25-40万元）；② 停车位租赁协议需明确免停补电时长（建议≥1-2小时免停车费以吸引网约车）；③ 消防间距与地下车库防涝排水须满足武汉市应急与消防规范；④ 800米核心辐射圈内应评估既有特来电/星星充电/滴滴充电/国家电网竞品密度。",
+      "tags": ["超充站", "选址", "变压器", "增容", "消防", "踏勘", "竞品", "停车场"],
+      "sourceTier": "curated",
+      "sourceUrl": "https://www.wuhan.gov.cn/",
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "id": "wh-chunk-retail-siting-guide",
+      "parentDocId": "doc-wuhan-retail-policy",
+      "city": "武汉市",
+      "domain": "siting_policy",
+      "zone": "",
+      "season": "all",
+      "audience": ["enterprise", "siting"],
+      "title": "武汉商业连锁茶饮/咖啡选址评估与坪效基准",
+      "text": "武汉核心板块（江汉路、楚河汉街、光谷广场）写字楼与地铁客流密集但铺面坪租较高（参考260-380元/㎡/月）且500米内同品类竞争激烈；光谷软件园、徐东、王家湾、沌口经开板块租金适中（参考150-240元/㎡/月），适合以写字楼日间外卖+社区晚间复购模型控制回本周期在12-18个月内。所有选址财务测算必须保留保守/中性/乐观三档敏感性区间，并以实际签约租金复核。",
+      "tags": ["商业选址", "咖啡", "茶饮", "坪效", "租金", "回本周期", "光谷", "江汉路", "徐东"],
+      "sourceTier": "curated",
+      "sourceUrl": "https://www.wuhan.gov.cn/",
+      "verifiedAt": "2026-12-23"
     }
   ]
 }

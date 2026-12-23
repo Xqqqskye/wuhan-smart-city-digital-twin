@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from server.api_agent import router as agent_router
 from server.api_rag import router as rag_router
+from server.api_siting import router as siting_router
 from server.critic import check_grounding, evaluate_itinerary_rubric, metacognitive_review
 from server.http_client import close_shared_client, get_http_client, open_shared_client
 from server.rag import ZONE_LABELS, get_rag_engine, infer_wuhan_zone
@@ -79,6 +80,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="城市智能体行程服务", lifespan=lifespan)
 app.include_router(rag_router)
 app.include_router(agent_router)
+app.include_router(siting_router)
 Category = Literal["attraction", "food", "hotel"]
 Money = Annotated[float, Field(ge=0, le=100000)]
 Point = tuple[Annotated[float, Field(ge=-180, le=180)], Annotated[float, Field(ge=-90, le=90)]]

@@ -9,7 +9,8 @@ export default defineConfig(({ mode }) => {
   const backendUrl = env.TRAVEL_API_URL || 'http://127.0.0.1:8002'
   const proxy = {
     '/api/travel': backendUrl,
-    '/api/agent': backendUrl
+    '/api/agent': backendUrl,
+    '/api/siting': backendUrl
   }
   const gateway = createCityGateway({ ...env, UNIFIED_AGENT_URL: backendUrl })
   return {
