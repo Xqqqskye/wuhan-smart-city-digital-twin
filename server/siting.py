@@ -18,6 +18,7 @@ enterprise decision workflow that generic chat assistants cannot replicate:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
@@ -28,7 +29,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+from pydantic import BaseModel
 
+from server.context_engineering import ArtifactStore, estimate_tokens, get_artifact_store
 from server.rag import LocalHybridRAG, get_rag_engine
 from server.spatial import (
     _haversine_m,
@@ -859,14 +862,111 @@ async def _resolve_hub(
     }
 
 
+class SiteAuditBrief(BaseModel):
+    """Strict schema returned upward from each context-isolated SiteAuditorSubagent to the Orchestrator."""
+
+    candidateId: str
+    name: str
+    district: str
+    compositeScore: float
+    allHardConstraintsPassed: bool
+    violationCount: int
+    topViolation: str | None = None
+    totalCapexWan: float
+    neutralPaybackMonths: float | None = None
+    neutralAnnualRoiPct: float
+    competitorsInExclusion: int
+    topHostName: str | None = None
+    artifactId: str
+    subagentRawTokens: int
+    briefTokens: int
+
+
+async def _run_isolated_site_auditor_subagent(
+    *,
+    hub: dict[str, Any],
+    pulse: dict[str, Any],
+    scenario: ScenarioType,
+    constraints: dict[str, Any],
+    thread_id: str,
+    http: httpx.AsyncClient,
+    artifact_store: ArtifactStore,
+) -> tuple[dict[str, Any], SiteAuditBrief, dict[str, Any]]:
+    """Context-isolated Subagent auditing ONE candidate hub.
+
+    Digests all raw multi-layer Amap POI/host/demand payloads inside its isolated scope,
+    offloads raw evidence to ArtifactStore, and returns ONLY a strict SiteAuditBrief
+    upward to the Orchestrator (eliminating cross-candidate context rot).
+    """
+    with trace_span("siting.subagent.audit", {"candidate": hub["name"], "scenario": scenario}) as attrs:
+        spatial = await _probe_candidate_spatial(
+            http, hub, scenario, brand_keyword=constraints.get("brandKeyword", "")
+        )
+        scored = _score_candidate(
+            hub=hub,
+            spatial=spatial,
+            pulse=pulse,
+            scenario=scenario,
+            constraints=constraints,
+        )
+        raw_evidence = {
+            "hub": hub,
+            "spatialProbe": spatial,
+            "financial": scored["financial"],
+            "violations": scored["violations"],
+            "warnings": scored["warnings"],
+            "surveyChecklist": scored["surveyChecklist"],
+        }
+        raw_json = json.dumps(raw_evidence, ensure_ascii=False, default=str)
+        raw_tokens = estimate_tokens(raw_json)
+        pointer = artifact_store.put(
+            thread_id=thread_id,
+            tool_name=f"site_auditor_subagent:{hub['name']}",
+            payload=raw_evidence,
+            summary=(
+                f"{hub['name']} 综合{scored['compositeScore']}分，"
+                f"总投¥{scored['financial']['totalCapexWan']}万，"
+                f"中性回本{scored['financial']['tiers']['neutral']['paybackMonths']}月"
+            ),
+        )
+        scored["artifactId"] = pointer["artifactId"]
+
+        brief_draft = {
+            "candidateId": scored["id"],
+            "name": scored["name"],
+            "district": scored["district"],
+            "compositeScore": scored["compositeScore"],
+            "allHardConstraintsPassed": scored["allHardConstraintsPassed"],
+            "violationCount": len(scored["violations"]),
+            "topViolation": scored["violations"][0]["message"] if scored["violations"] else None,
+            "totalCapexWan": scored["financial"]["totalCapexWan"],
+            "neutralPaybackMonths": scored["financial"]["tiers"]["neutral"]["paybackMonths"],
+            "neutralAnnualRoiPct": scored["financial"]["tiers"]["neutral"]["annualRoiPct"],
+            "competitorsInExclusion": scored["spatialMetrics"]["competitorsInExclusion"],
+            "topHostName": scored["topHosts"][0]["name"] if scored["topHosts"] else None,
+            "artifactId": pointer["artifactId"],
+            "subagentRawTokens": raw_tokens,
+            "briefTokens": 0,
+        }
+        brief_tokens = estimate_tokens(json.dumps(brief_draft, ensure_ascii=False))
+        brief_draft["briefTokens"] = brief_tokens
+        brief = SiteAuditBrief(**brief_draft)
+
+        attrs["raw_tokens"] = raw_tokens
+        attrs["brief_tokens"] = brief_tokens
+        attrs["artifact_id"] = pointer["artifactId"]
+        return scored, brief, {"rawTokens": raw_tokens, "briefTokens": brief_tokens, "artifactId": pointer["artifactId"]}
+
+
 async def evaluate_site_selection(
     payload: dict[str, Any],
     *,
     rag: LocalHybridRAG | None = None,
     checkpointer: SQLiteCheckpointer | None = None,
     client: httpx.AsyncClient | None = None,
+    artifact_store: ArtifactStore | None = None,
 ) -> dict[str, Any]:
-    """Run full multi-candidate spatial + financial siting analysis and save a HITL Checkpoint."""
+    """Orchestrator: fan out N context-isolated SiteAuditorSubagents in parallel and synthesize verdict."""
     t0 = time.monotonic()
     scenario: ScenarioType = "coffee_retail" if payload.get("scenario") == "coffee_retail" else "ev_charging"
     raw_cands = payload.get("candidates")
@@ -894,30 +994,50 @@ async def evaluate_site_selection(
 
     rag_engine = rag or get_rag_engine()
     cp = checkpointer or get_siting_checkpointer()
+    art_store = artifact_store or get_artifact_store()
     thread_id = str(payload.get("threadId") or f"siting-{uuid.uuid4().hex[:10]}")
 
     own_client = client is None
     http = client or httpx.AsyncClient(timeout=12.0, trust_env=False)
     try:
-        with trace_span("siting.evaluate", {"scenario": scenario, "candidate_count": len(cand_names)}) as attrs:
+        with trace_span("siting.orchestrator.evaluate", {"scenario": scenario, "candidate_count": len(cand_names)}) as attrs:
             hubs = await asyncio.gather(*(_resolve_hub(nm, rag=rag_engine, client=http) for nm in cand_names))
-            pulse_task = fetch_live_city_pulse(force_refresh=False, client=http)
-            spatial_tasks = [
-                _probe_candidate_spatial(http, h, scenario, brand_keyword=constraints["brandKeyword"])
-                for h in hubs
-            ]
-            pulse, *spatial_list = await asyncio.gather(pulse_task, *spatial_tasks)
+            pulse = await fetch_live_city_pulse(force_refresh=False, client=http)
 
-            scored = [
-                _score_candidate(
-                    hub=h,
-                    spatial=sp,
-                    pulse=pulse,
-                    scenario=scenario,
-                    constraints=constraints,
+            # Fan out N context-isolated SiteAuditorSubagents in parallel
+            subagent_outputs = await asyncio.gather(
+                *(
+                    _run_isolated_site_auditor_subagent(
+                        hub=h,
+                        pulse=pulse,
+                        scenario=scenario,
+                        constraints=constraints,
+                        thread_id=thread_id,
+                        http=http,
+                        artifact_store=art_store,
+                    )
+                    for h in hubs
                 )
-                for h, sp in zip(hubs, spatial_list)
-            ]
+            )
+            scored = [item[0] for item in subagent_outputs]
+            briefs = [item[1].model_dump() for item in subagent_outputs]
+            raw_tokens_sum = sum(item[2]["rawTokens"] for item in subagent_outputs)
+            brief_tokens_sum = sum(item[2]["briefTokens"] for item in subagent_outputs)
+            isolation_savings_pct = (
+                round((1.0 - brief_tokens_sum / raw_tokens_sum) * 100.0, 1)
+                if raw_tokens_sum > 0
+                else 0.0
+            )
+            orchestration_metrics = {
+                "pattern": "orchestrator_isolated_subagents",
+                "subagentCount": len(subagent_outputs),
+                "rawSubagentTokensTotal": raw_tokens_sum,
+                "orchestratorBriefTokensTotal": brief_tokens_sum,
+                "contextIsolationSavingsPct": isolation_savings_pct,
+                "subagentArtifactIds": {item[0]["id"]: item[2]["artifactId"] for item in subagent_outputs},
+                "subagentBriefs": briefs,
+            }
+
             # Sort: passing hard constraints first, then composite score desc
             ranked = sorted(
                 scored,
@@ -930,6 +1050,7 @@ async def evaluate_site_selection(
             verdict = _build_tri_state_verdict(ranked, constraints, scenario)
             attrs["decision_mode"] = verdict["decisionMode"]
             attrs["top_candidate"] = ranked[0]["name"] if ranked else ""
+            attrs["isolation_savings_pct"] = isolation_savings_pct
             attrs["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
 
             state_snapshot = {
@@ -937,17 +1058,22 @@ async def evaluate_site_selection(
                 "constraints": constraints,
                 "candidates": ranked,
                 "verdict": verdict,
+                "orchestration": orchestration_metrics,
                 "policies": POLICY_CITATIONS[scenario],
                 "hitl": {
                     "status": "pending_review",
                     "approvedCandidateId": None,
                     "reviewerNote": "",
                     "overridesByCandidate": {},
+                    "appliedIdempotencyKeys": [],
                     "auditTrail": [
                         {
                             "at": _bj_now_str(),
                             "action": "initial_evaluation",
-                            "detail": f"完成 {len(ranked)} 个候选板块空间勘察与 ROI 精算，门控结论：{verdict['decisionMode']}",
+                            "detail": (
+                                f"编排器并行扇出 {len(ranked)} 个隔离 Subagent 完成勘察与 ROI 精算"
+                                f"（上下文噪音隔离 -{isolation_savings_pct}%），门控结论：{verdict['decisionMode']}"
+                            ),
                         }
                     ],
                 },
@@ -985,7 +1111,7 @@ def apply_hitl_decision(
     *,
     checkpointer: SQLiteCheckpointer | None = None,
 ) -> dict[str, Any]:
-    """HITL step: apply field-survey overrides (recalculate ROI deterministically) or approve/reject."""
+    """HITL step with idempotency key & dry-run preview: apply field-survey overrides or approve/reject."""
     cp = checkpointer or get_siting_checkpointer()
     thread_id = str(payload.get("threadId") or "").strip()
     if not thread_id:
@@ -1002,6 +1128,20 @@ def apply_hitl_decision(
     hitl = dict(state.get("hitl") or {})
     overrides_map = dict(hitl.get("overridesByCandidate") or {})
     audit_trail = list(hitl.get("auditTrail") or [])
+    applied_keys = list(hitl.get("appliedIdempotencyKeys") or [])
+
+    dry_run = bool(payload.get("dryRun"))
+    idempotency_key = str(payload.get("idempotencyKey") or "").strip()
+    if idempotency_key and not dry_run and idempotency_key in applied_keys:
+        return {
+            "ok": True,
+            "idempotentReplay": True,
+            "dryRun": False,
+            "threadId": thread_id,
+            "checkpointId": latest.checkpoint_id,
+            "checkpoints": [r.summary() for r in cp.list_history(thread_id, limit=12)],
+            **state,
+        }
 
     action = str(payload.get("action") or "recalculate").strip()  # recalculate | approve | reject
     candidate_id = str(payload.get("candidateId") or (candidates[0]["id"] if candidates else "")).strip()
@@ -1120,6 +1260,9 @@ def apply_hitl_decision(
     hitl["auditTrail"] = audit_trail
     if diff_summary:
         hitl["lastDiff"] = diff_summary
+    if idempotency_key and not dry_run:
+        applied_keys.append(idempotency_key)
+        hitl["appliedIdempotencyKeys"] = applied_keys[-30:]
 
     new_state = {
         **state,
@@ -1128,6 +1271,16 @@ def apply_hitl_decision(
         "hitl": hitl,
         "evaluatedAt": _bj_now_str(),
     }
+    if dry_run:
+        return {
+            "ok": True,
+            "dryRun": True,
+            "idempotentReplay": False,
+            "threadId": thread_id,
+            "checkpointId": latest.checkpoint_id,
+            "checkpoints": [r.summary() for r in cp.list_history(thread_id, limit=12)],
+            **new_state,
+        }
     cp_record = cp.put(
         thread_id=thread_id,
         node=f"hitl_{action}",
@@ -1139,6 +1292,8 @@ def apply_hitl_decision(
     )
     return {
         "ok": True,
+        "dryRun": False,
+        "idempotentReplay": False,
         "threadId": thread_id,
         "checkpointId": cp_record.checkpoint_id,
         "checkpoints": [r.summary() for r in cp.list_history(thread_id, limit=12)],

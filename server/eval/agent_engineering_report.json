@@ -1,0 +1,160 @@
+{
+  "generatedAt": "2026-12-24 00:35:56",
+  "totalEvalElapsedMs": 7039.0,
+  "1_contextEngineering": {
+    "toolOutputOffloading": {
+      "offloadedCount": 2,
+      "rawChars": 45590,
+      "afterChars": 602,
+      "savedPct": 98.7,
+      "rawTokensEst": 11997,
+      "afterTokensEst": 158,
+      "losslessSectionReadVerified": true
+    },
+    "pinnedCompaction": {
+      "totalFacts": 8,
+      "naiveTailRecallPct": 0.0,
+      "pinnedCompactionRecallPct": 100.0,
+      "historyCharsSavedPct": 28.2
+    },
+    "kvCachePrefixStability": {
+      "naiveDynamicSystemPrefixReusePct": 0.0,
+      "optimizedStaticPrefixReusePct": 93.4,
+      "sixTurnPromptCostNaiveCny": 0.006444,
+      "sixTurnPromptCostOptimizedCny": 0.00241,
+      "kvCachePromptCostReductionPct": 62.6
+    }
+  },
+  "2_durableLoopAndSideEffects": {
+    "loopCircuitBreakerTriggered": true,
+    "tokenBudgetBreakerTriggered": true,
+    "infiniteLoopRate": 0.0,
+    "dryRunZeroMutationVerified": true,
+    "idempotencyReplayVerified": true,
+    "toolGovernanceCoverage": {
+      "totalTools": 28,
+      "governedTools": 28,
+      "readOnlyCount": 12,
+      "writeCount": 16,
+      "coveragePct": 100.0
+    }
+  },
+  "3_pythonCalcSandbox": {
+    "mathTasksTotal": 10,
+    "mathTasksPassed": 10,
+    "mathAccuracyPct": 100.0,
+    "adversarialEscapesTotal": 5,
+    "adversarialEscapesBlocked": 5,
+    "sandboxSecurityBlockRatePct": 100.0
+  },
+  "4_boundedMultiAgentIsolation": {
+    "threeHubFanOut": {
+      "subagents": 3,
+      "rawSubagentTokens": 2984,
+      "orchestratorBriefTokens": 337,
+      "contextNoiseReductionPct": 88.7
+    },
+    "fiveHubFanOut": {
+      "subagents": 5,
+      "rawSubagentTokens": 4873,
+      "orchestratorBriefTokens": 556,
+      "contextNoiseReductionPct": 88.6
+    }
+  },
+  "5_trajectoryEval": {
+    "tasks": 15,
+    "trialsPerTask": 5,
+    "totalTrajectories": 75,
+    "elapsedMs": 3.84,
+    "passAt1": 1.0,
+    "passAt5": 1.0,
+    "passPower5": 1.0,
+    "toolSelectionPrecision": 1.0,
+    "toolSelectionRecall": 1.0,
+    "toolSelectionF1": 1.0,
+    "redundantStepRatio": 0.0,
+    "allToolsSchemaTokens": 2881,
+    "avgDynamicToolSchemaTokens": 664.7,
+    "toolSchemaTokenSavingsPct": 76.9
+  },
+  "6_selfEvolution": {
+    "distilledCaseCount": 3,
+    "regressionVerify": {
+      "total": 3,
+      "passed": 3,
+      "passRate": 1.0,
+      "details": [
+        {
+          "caseId": "evo-001-multiday-transit-bleed",
+          "failureType": "routing",
+          "passed": true,
+          "actual": {
+            "id": "itinerary_agent",
+            "toolNames": [
+              "plan_itinerary",
+              "query_weather"
+            ]
+          }
+        },
+        {
+          "caseId": "evo-002-zero-competitor-falsy-bug",
+          "failureType": "siting_constraint",
+          "passed": true,
+          "actual": {
+            "decisionMode": "unsat",
+            "violationKeys": [
+              "max_competitors"
+            ]
+          }
+        },
+        {
+          "caseId": "evo-003-siting-precedence",
+          "failureType": "routing",
+          "passed": true,
+          "actual": {
+            "id": "siting_agent",
+            "toolNames": [
+              "evaluate_site_selection",
+              "python_calc_sandbox",
+              "read_artifact",
+              "highlight_places",
+              "fly_to",
+              "query_city_web"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "paretoFrontier": [
+    {
+      "architecture": "Baseline: Single Agent (28 Tools + Dynamic Prefix + Raw Context)",
+      "avgPromptTokensPerTurn": 8354,
+      "est6TurnCostCny": 0.0401,
+      "kvPrefixReusePct": 0.0,
+      "pinnedFactRecallPct": 0.0,
+      "mathAccuracyPct": 60.0,
+      "toolSelectionF1": 0.72
+    },
+    {
+      "architecture": "Dynamic Supervisor (Pruned Tools + KV Prefix + Offloading)",
+      "avgPromptTokensPerTurn": 2529,
+      "est6TurnCostCny": 0.00458,
+      "kvPrefixReusePct": 93.4,
+      "pinnedFactRecallPct": 100.0,
+      "mathAccuracyPct": 100.0,
+      "toolSelectionF1": 1.0
+    },
+    {
+      "architecture": "Full Architecture (Bounded Orchestrator + Isolated Subagents + Sandbox + KV Prefix)",
+      "avgPromptTokensPerTurn": 1640,
+      "est6TurnCostCny": 0.00297,
+      "kvPrefixReusePct": 93.4,
+      "pinnedFactRecallPct": 100.0,
+      "mathAccuracyPct": 100.0,
+      "toolSelectionF1": 1.0,
+      "passPower5": 1.0,
+      "contextNoiseReductionPct": 88.6
+    }
+  ]
+}

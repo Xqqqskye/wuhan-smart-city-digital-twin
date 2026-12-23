@@ -41,6 +41,8 @@ class SitingHitlRequest(BaseModel):
     candidateId: str | None = Field(default=None, max_length=80)
     reviewerNote: str = Field(default="", max_length=300)
     overrides: dict[str, Any] = Field(default_factory=dict)
+    idempotencyKey: str | None = Field(default=None, max_length=80)
+    dryRun: bool = False
 
 
 class SitingRollbackRequest(BaseModel):

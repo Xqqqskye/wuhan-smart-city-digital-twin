@@ -308,6 +308,52 @@ def trace_report(limit: int = 200) -> dict[str, Any]:
     }
 
 
+def get_trace_tree(trace_id: str) -> dict[str, Any] | None:
+    """Return all spans for a single trace_id ordered chronologically as a replayable execution tree."""
+    tid = (trace_id or "").strip()
+    if not tid:
+        return None
+    with _SPAN_LOCK:
+        try:
+            conn = _get_trace_conn()
+            rows = conn.execute(
+                "SELECT * FROM trace_spans WHERE trace_id = ? ORDER BY start_ms ASC",
+                (tid,),
+            ).fetchall()
+        except Exception as exc:
+            logger.warning("reading trace tree failed: %r", exc)
+            rows = []
+    if not rows:
+        return None
+    spans = [
+        {
+            "spanId": r["span_id"],
+            "name": r["name"],
+            "startMs": r["start_ms"],
+            "durationMs": r["duration_ms"],
+            "status": r["status"],
+            "error": r["error"],
+            "promptTokens": r["prompt_tokens"],
+            "completionTokens": r["completion_tokens"],
+            "costCny": r["cost_cny"],
+            "attributes": json.loads(r["attributes_json"] or "{}"),
+        }
+        for r in rows
+    ]
+    total_ms = round(sum(s["durationMs"] for s in spans), 1)
+    total_tokens = sum(s["promptTokens"] + s["completionTokens"] for s in spans)
+    total_cost = round(sum(s["costCny"] for s in spans), 6)
+    return {
+        "traceId": tid,
+        "spanCount": len(spans),
+        "totalDurationMs": total_ms,
+        "totalTokens": total_tokens,
+        "totalCostCny": total_cost,
+        "hasErrors": any(s["status"] != "ok" for s in spans),
+        "spans": spans,
+    }
+
+
 def clear_traces() -> None:
     with _SPAN_LOCK:
         _SPANS.clear()

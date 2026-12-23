@@ -24,8 +24,16 @@ from typing import Any, AsyncIterator, Callable
 
 import httpx
 
+from server.context_engineering import (
+    build_kv_cache_friendly_messages,
+    canonicalize_tool_schemas,
+    extract_pinned_constraints,
+    get_artifact_store,
+    offload_tool_results,
+)
 from server.critic import audit_commute_constraints, evaluate_chat_grounding
 from server.rag import LocalHybridRAG, get_rag_engine
+from server.sandbox import run_python_calc_sandbox
 from server.spatial import fetch_live_city_pulse, isochrone_reachable_search, route_corridor_search
 from server.state_graph import END, SQLiteCheckpointer, StateGraph
 from server.telemetry import trace_span
@@ -181,7 +189,41 @@ TOOL_LABELS: dict[str, str] = {
     "query_city_web": "联网检索城市情报",
     "update_memory": "更新用户画像记忆",
     "evaluate_site_selection": "执行空间选址与ROI精算",
+    "python_calc_sandbox": "执行安全 Python 财务/空间精算",
+    "read_artifact": "按节读取落盘 Artifact 明细",
     "call_external_tool": "调用外部 MCP 服务",
+}
+
+# Tool Ecosystem Governance: explicit side-effect classification, idempotency & dry-run matrix
+TOOL_GOVERNANCE: dict[str, dict[str, Any]] = {
+    "enter_city": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "show_globe": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "fly_to": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "highlight_places": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "set_map_style": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "toggle_3d": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "set_view": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "show_facilities": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "toggle_traffic_layer": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "open_tool": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "search_place": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "plan_trip": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "navigate": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "clear_route": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": False},
+    "plan_itinerary": {"sideEffect": "write_reversible", "idempotencyRequired": False, "dryRunSupported": True},
+    "confirm_itinerary": {"sideEffect": "write_irreversible", "idempotencyRequired": True, "dryRunSupported": True},
+    "replace_itinerary_stop": {"sideEffect": "write_reversible", "idempotencyRequired": True, "dryRunSupported": True},
+    "delay_itinerary": {"sideEffect": "write_reversible", "idempotencyRequired": True, "dryRunSupported": True},
+    "query_weather": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "query_air_quality": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "query_restriction": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "query_traffic": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "query_city_web": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "update_memory": {"sideEffect": "write_reversible", "idempotencyRequired": True, "dryRunSupported": False},
+    "evaluate_site_selection": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": True},
+    "python_calc_sandbox": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "read_artifact": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
+    "call_external_tool": {"sideEffect": "read_only", "idempotencyRequired": False, "dryRunSupported": False},
 }
 
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
@@ -534,6 +576,36 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "python_calc_sandbox": {
+        "type": "function",
+        "function": {
+            "name": "python_calc_sandbox",
+            "description": "在受限 Python 沙箱中执行确定性财务与空间数学计算（内置 npv、irr、payback_months、compound_growth、haversine_m、math、mean/median，禁止 I/O 与 import）。用于核对复利、租金递增、电价差敏感性、5年NPV/IRR，彻底消除口算误差。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "description": "Python 计算代码，将最终输出赋给 result 变量"},
+                },
+                "required": ["code"],
+            },
+        },
+    },
+    "read_artifact": {
+        "type": "function",
+        "function": {
+            "name": "read_artifact",
+            "description": "按节或关键词按需读取已落盘的大体积工具输出或子代理原始勘察 Artifact（仅在上下文摘要不足时调用）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "artifact_id": {"type": "string", "description": "Artifact 指针 ID，如 art_a1b2c3d4e5"},
+                    "section": {"type": "string", "description": "可选章节名或路径，如 spatialProbe.competitors、financial"},
+                    "query": {"type": "string", "description": "可选关键词过滤"},
+                },
+                "required": ["artifact_id"],
+            },
+        },
+    },
     "call_external_tool": {
         "type": "function",
         "function": {
@@ -556,7 +628,7 @@ SUB_AGENTS: dict[str, dict[str, Any]] = {
     "siting_agent": {
         "id": "siting_agent",
         "label": "空间选址与投资精算专家",
-        "tools": ["evaluate_site_selection", "highlight_places", "fly_to", "query_city_web"],
+        "tools": ["evaluate_site_selection", "python_calc_sandbox", "read_artifact", "highlight_places", "fly_to", "query_city_web"],
         "prompt": (
             "你是武汉城市智能体统一状态图下的「空间选址与投资精算专家」（面向 B 端新能源超充站布点与连锁商业门店选址）。\n"
             "职责：当用户提出充电站布点、超充建站、连锁咖啡/茶饮门店选址、竞品排斥分析或投资回本测算时，立即调用 evaluate_site_selection 工具，传入提取出的场景（ev_charging / coffee_retail）、候选板块、预算上限（万元）、回本上限（月）、排斥半径与竞品上限。\n"
@@ -635,15 +707,17 @@ ROUTING_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "siting_agent",
         re.compile(
-            r"选址|布点|建站|开店|超充站.{0,12}(?:选址|布点|建|投资|回本|评估|对比)|"
-            r"充电站.{0,12}(?:选址|布点|建|投资|回本|评估|对比)|投资回收|回本周期|坪效|竞品排斥|候选板块|单枪"
+            r"选址|布点|建站|开店|建.{0,6}(?:超充站|充电站|快充站)|"
+            r"(?:超充站|充电站|快充站).{0,12}(?:选址|布点|建|投资|回本|评估|对比)|"
+            r"投资回收|回本周期|坪效|坪租|竞品排斥|候选板块|单枪|NPV|IRR|沙箱"
         ),
     ),
     (
         "itinerary_agent",
         re.compile(
-            r"多日|行程|几日游|一日游|两日游|三日游|四日游|五日游|[1-5一二两三四五]天游|"
-            r"旅游规划|骨架|延误|重排|已完成前|第[1-5一二三四五]天|"
+            r"多日|行程|几日游|一日游|两日游|三日游|四日游|五日游|"
+            r"[1-5一二两三四五]天(?:[1-4一二三四]晚)?(?:游|自由行|亲子|深度|攻略|规划|安排)?|"
+            r"自由行|旅游规划|骨架|延误|重排|已完成前|第[1-5一二三四五]天|"
             r"换一个景点|换个景点|换家餐厅|换个酒店|把.{0,12}换成|"
             r"替换.{0,10}(?:景点|餐厅|酒店|站点)"
         ),
@@ -743,6 +817,22 @@ def route_deterministic(
     if "itinerary_agent" in matched and "commute_agent" in matched and not re.search(r"从.{1,14}(?:去|到).{1,14}(?:怎么走|怎么去|路线|导航)", text):
         matched = [aid for aid in matched if aid != "commute_agent"]
 
+    # Prevent pure memory-update requests mentioning preferred transit mode ("记住我家...喜欢坐地铁") from pulling commute_agent
+    if "city_intel_agent" in matched and "commute_agent" in matched and re.search(r"记住|画像|我的偏好", text) and not re.search(r"从.{1,14}(?:去|到)|怎么走|怎么去|导航|路线", text):
+        matched = [aid for aid in matched if aid != "commute_agent"]
+
+    # Prevent isochrone / corridor map exploration ("30分钟地铁可达圈") from pulling commute_agent
+    if "map_agent" in matched and "commute_agent" in matched and re.search(r"等时圈|可达圈|\d{1,2}\s*分钟.{0,8}(?:可达|能到|以内|圈)|沿途|沿线|顺路", text) and not re.search(r"怎么走|怎么去|导航|最省钱|少走路|经停", text):
+        matched = [aid for aid in matched if aid != "commute_agent"]
+
+    # Prevent map-pinning with reservation filter ("把免预约景点标出来") from pulling city_intel_agent unless asking intel/news/weather
+    if "map_agent" in matched and "city_intel_agent" in matched and re.search(r"标出来|标点|地图上|卫星|底图|3D|视角", text) and not re.search(r"天气|空气|AQI|限行|热点|新闻|门票|多少钱|闭馆|记住", text):
+        matched = [aid for aid in matched if aid != "city_intel_agent"]
+
+    # Prevent commute_agent requests that only ask restriction/weather/traffic (already inside commute_agent's tools!) from pulling city_intel_agent
+    if "commute_agent" in matched and "city_intel_agent" in matched and not re.search(r"热点|新闻|舆情|政务|空气|AQI|门票|多少钱|闭馆|记住|招牌菜|美食|攻略", text):
+        matched = [aid for aid in matched if aid != "city_intel_agent"]
+
     # Context-aware reinforcement
     itinerary = ctx.get("itinerary") if isinstance(ctx, dict) else None
     if itinerary and itinerary.get("phase") == "draft" and re.search(r"确认|可以|就按这个|没问题|开始算路|通过", text):
@@ -797,7 +887,7 @@ def _build_route_bundle(
             seen.add(tname)
             tool_names.append(tname)
 
-    tools = [TOOL_SCHEMAS[name] for name in tool_names if name in TOOL_SCHEMAS]
+    tools = canonicalize_tool_schemas([TOOL_SCHEMAS[name] for name in tool_names if name in TOOL_SCHEMAS])
     shared_rule = (
         "\n通用硬性规则：需要实时数据或地图/行程操作时，必须直接发起函数工具调用（tool_calls），"
         "禁止只口头回复“正在为你查询/执行”而不调用工具；最终回复使用简洁纯中文分段，不输出 Markdown 粗体（**）或标题（#）。"
@@ -873,6 +963,20 @@ def _normalise_action(name: str, args: dict[str, Any] | None, itinerary: dict[st
                     clean[k] = float(raw[k]) if k in ("maxBudgetWan", "maxPaybackMonths") else int(raw[k])
                 except (TypeError, ValueError):
                     pass
+    elif name == "python_calc_sandbox":
+        code = _clamp_text(raw.get("code"), 3000)
+        if not code:
+            return None
+        clean = {"code": code}
+    elif name == "read_artifact":
+        art_id = _clamp_text(raw.get("artifact_id") or raw.get("artifactId"), 48)
+        if not art_id:
+            return None
+        clean = {
+            "artifact_id": art_id,
+            "section": _clamp_text(raw.get("section"), 100),
+            "query": _clamp_text(raw.get("query"), 80),
+        }
     elif name == "confirm_itinerary":
         if not itinerary or itinerary.get("phase") != "draft":
             return None
@@ -1516,11 +1620,12 @@ class UnifiedCitySupervisor:
             "liveCityPulse": live_city_pulse,
         }
 
-    def _build_specialist_messages(self, state: dict[str, Any]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    def _build_specialist_messages(self, state: dict[str, Any]) -> tuple[list[dict[str, str]], list[dict[str, str]], dict[str, Any]]:
         route = state.get("route") or {}
         context = state.get("context") or {}
         tool_results = state.get("toolResults") or []
         final_synthesis = bool(state.get("finalSynthesis"))
+        thread_id = str(state.get("threadId") or "default")
 
         # Compact grounded platform bundle injected into EVERY specialist
         platform_bundle: dict[str, Any] = {
@@ -1632,22 +1737,30 @@ class UnifiedCitySupervisor:
             compact_ctx.pop("trip", None)
 
         bj_str = _bj_now().strftime("%Y-%m-%d %H:%M:%S (周" + "一二三四五六日"[_bj_now().weekday()] + ")")
-        system_messages = [
-            {"role": "system", "content": route.get("systemPrompt", "")},
-            {"role": "system", "content": f"当前北京时间：{bj_str}"},
-            {"role": "system", "content": f"共享知识底座与多约束核验（来自本地 SQLite RAG + 统一记忆）：{json.dumps(platform_bundle, ensure_ascii=False)}"},
-            {"role": "system", "content": f"当前页面状态（只读）：{json.dumps(compact_ctx, ensure_ascii=False)[:1800]}"},
-        ]
-        if tool_results:
-            system_messages.append({"role": "system", "content": FINAL_SYNTHESIS_PROMPT if final_synthesis else CONTINUATION_PROMPT})
+        offloaded_tools, offload_stats = offload_tool_results(tool_results, thread_id=thread_id)
+        volatile_ctx: dict[str, Any] = {
+            "platformKnowledge": platform_bundle,
+            "pageState": compact_ctx,
+        }
+        pinned = state.get("pinnedConstraints") or {}
+        if pinned:
+            volatile_ctx["pinnedNumericConstraints"] = pinned
 
-        chat_messages = [dict(m) for m in (state.get("messages") or [])]
-        if tool_results:
-            chat_messages.append({
-                "role": "user",
-                "content": f"本轮已执行的工具结果（JSON）：{json.dumps(tool_results, ensure_ascii=False)[:6000]}",
-            })
-        return system_messages, chat_messages
+        continuation_inst = (FINAL_SYNTHESIS_PROMPT if final_synthesis else CONTINUATION_PROMPT) if tool_results else ""
+        system_messages, chat_messages, kv_meta = build_kv_cache_friendly_messages(
+            static_system_prompt=route.get("systemPrompt", ""),
+            history_messages=state.get("messages") or [],
+            volatile_context=volatile_ctx,
+            bj_time_str=bj_str,
+            continuation_instruction=continuation_inst,
+            offloaded_tool_results=offloaded_tools or None,
+        )
+        ctx_eng_meta = {
+            **kv_meta,
+            "offloadStats": offload_stats,
+            "pinnedConstraints": pinned,
+        }
+        return system_messages, chat_messages, ctx_eng_meta
 
     async def _node_specialist(self, state: dict[str, Any]) -> dict[str, Any]:
         trace_id = state.get("traceId")
@@ -1655,11 +1768,22 @@ class UnifiedCitySupervisor:
         final_synthesis = bool(state.get("finalSynthesis"))
         stream_mode = bool(state.get("_stream"))
         on_delta = state.get("_on_delta")
-        system_messages, chat_messages = self._build_specialist_messages(state)
+        system_messages, chat_messages, ctx_eng_meta = self._build_specialist_messages(state)
         tools = route.get("tools") or []
+        sandbox_runs: list[dict[str, Any]] = []
 
         span_name = f"supervisor.specialist.{route.get('id', 'default')}"
-        with trace_span(span_name, {"final_synthesis": final_synthesis, "tool_count": len(tools)}, trace_id=trace_id) as attrs:
+        with trace_span(
+            span_name,
+            {
+                "final_synthesis": final_synthesis,
+                "tool_count": len(tools),
+                "static_prefix_hash": ctx_eng_meta["staticPrefixHash"],
+                "cacheable_prefix_ratio": ctx_eng_meta["cacheablePrefixRatio"],
+                "offloaded_tools": ctx_eng_meta["offloadStats"]["offloadedCount"],
+            },
+            trace_id=trace_id,
+        ) as attrs:
             if stream_mode:
                 result = await self._call_qwen_stream(
                     system_messages=system_messages,
@@ -1687,10 +1811,52 @@ class UnifiedCitySupervisor:
 
         itinerary = (state.get("context") or {}).get("itinerary")
         parsed = parse_llm_tool_response(result.get("message") or {}, itinerary=itinerary, allow_actions=not final_synthesis)
+
+        # Server-side deterministic execution for `python_calc_sandbox` & `read_artifact`
+        server_side_tools = [a for a in (parsed.get("actions") or []) if a.get("type") in {"python_calc_sandbox", "read_artifact"}]
+        if server_side_tools and not final_synthesis:
+            art_store = get_artifact_store()
+            local_outputs: list[dict[str, Any]] = []
+            for act in server_side_tools[:3]:
+                if act["type"] == "python_calc_sandbox":
+                    out = run_python_calc_sandbox(act["args"].get("code", ""))
+                    sandbox_runs.append({"code": act["args"].get("code", "")[:240], **out})
+                    local_outputs.append({"tool": "python_calc_sandbox", "output": out})
+                elif act["type"] == "read_artifact":
+                    out = art_store.read_section(
+                        act["args"].get("artifact_id", ""),
+                        section=act["args"].get("section", ""),
+                        query=act["args"].get("query", ""),
+                    )
+                    local_outputs.append({"tool": "read_artifact", "output": out})
+            follow_chat = [
+                *chat_messages,
+                {
+                    "role": "user",
+                    "content": f"[服务端安全沙箱/Artifact 确定性执行结果]\n{json.dumps(local_outputs, ensure_ascii=False)}\n请直接基于上述精确结果给出简洁中文回复。",
+                },
+            ]
+            second = await self._call_qwen_once(
+                system_messages=system_messages,
+                messages=follow_chat,
+                tools=[],
+                final_synthesis=True,
+            )
+            if second.get("ok"):
+                second_parsed = parse_llm_tool_response(second.get("message") or {}, itinerary=itinerary, allow_actions=False)
+                remaining_actions = [a for a in (parsed.get("actions") or []) if a.get("type") not in {"python_calc_sandbox", "read_artifact"}]
+                parsed = {
+                    "content": second_parsed.get("content") or parsed.get("content") or "",
+                    "actions": remaining_actions,
+                }
+                result["usage"] = second.get("usage") or result.get("usage")
+
         return {
             "llmOk": True,
             "agentResponse": parsed,
             "usage": result.get("usage"),
+            "contextEngineering": {**ctx_eng_meta, "sandboxRuns": sandbox_runs},
+            "_tokens_used": int((result.get("usage") or {}).get("total_tokens") or 0),
             "_system_messages": system_messages,
             "_chat_messages": chat_messages,
         }
@@ -1818,6 +1984,9 @@ class UnifiedCitySupervisor:
         if not messages:
             return {"status": 400, "error": "请输入问题"}
 
+        # Extract pinned numeric constraints from older turns evicted during compaction
+        pinned_constraints = extract_pinned_constraints(raw_messages[:-HISTORY_MAX_MESSAGES]) if len(raw_messages) > HISTORY_MAX_MESSAGES else {}
+
         user_request = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         context = _sanitise_context(body.get("context"))
         tool_results = [tr for tr in (body.get("toolResults") or [])[-10:] if isinstance(tr, dict)]
@@ -1831,6 +2000,7 @@ class UnifiedCitySupervisor:
             "threadId": thread_id,
             "userRequest": user_request,
             "messages": messages,
+            "pinnedConstraints": pinned_constraints,
             "context": context,
             "toolResults": tool_results,
             "finalSynthesis": final_synthesis,
@@ -1906,11 +2076,14 @@ class UnifiedCitySupervisor:
                 "liveCityPulse": final_state.get("liveCityPulse"),
                 "carriedOverEntities": final_state.get("carriedOverEntities") or [],
                 "ephemeralTags": final_state.get("ephemeralTags") or [],
+                "contextEngineering": final_state.get("contextEngineering"),
                 "graph": {
                     "threadId": run_result.thread_id,
                     "checkpointId": run_result.checkpoint_id,
                     "traceId": trace_id,
                     "visitedNodes": run_result.visited_nodes,
+                    "status": run_result.status,
+                    "haltReason": run_result.halt_reason,
                 },
                 "model": model,
                 "latencyMs": latency_ms,

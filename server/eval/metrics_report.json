@@ -11,39 +11,39 @@
   "ablationSupervisor": {
     "experiment": "single_agent_vs_unified_supervisor",
     "queryCount": 16,
-    "singleAgentToolsPerTurn": 25,
-    "supervisorAvgToolsPerTurn": 8.1,
-    "singleAgentToolSchemaTokens": 2301,
-    "supervisorAvgToolSchemaTokens": 702.9,
-    "toolSchemaTokenReductionPct": 69.5,
+    "singleAgentToolsPerTurn": 28,
+    "supervisorAvgToolsPerTurn": 7.1,
+    "singleAgentToolSchemaTokens": 2939,
+    "supervisorAvgToolSchemaTokens": 615.6,
+    "toolSchemaTokenReductionPct": 79.1,
     "routingAccuracyPct": 100.0,
     "crossDomainToolIsolationPct": 100.0,
-    "singleAgentCost16TurnsCny": 0.039952,
-    "supervisorCost16TurnsCny": 0.019491
+    "singleAgentCost16TurnsCny": 0.048112,
+    "supervisorCost16TurnsCny": 0.018372
   },
   "multiTurnEval": {
     "suite": "wuhan-city-agent-multiturn-eval",
     "passed": 6,
     "total": 6,
     "passRate": 100.0,
-    "totalMs": 57.5,
+    "totalMs": 60.3,
     "cases": [
       {
         "name": "mt_pronoun_nearby_carryover",
         "passed": true,
-        "ms": 7.0,
+        "ms": 7.4,
         "detail": "carried=['湖北省博物馆'], nearbyCount=4"
       },
       {
         "name": "mt_pronoun_isochrone_anchor",
         "passed": true,
-        "ms": 41.6,
+        "ms": 44.1,
         "detail": "anchor=黄鹤楼, reachable=6"
       },
       {
         "name": "mt_ephemeral_companion_anti_pollution",
         "passed": true,
-        "ms": 4.9,
+        "ms": 4.7,
         "detail": "leaked=False, stableKept=True"
       },
       {
@@ -61,7 +61,7 @@
       {
         "name": "mt_commute_mode_switch_carryover",
         "passed": true,
-        "ms": 3.9,
+        "ms": 4.0,
         "detail": "agent=commute_agent, carried=['湖北省博物馆', '黄鹤楼']"
       }
     ]

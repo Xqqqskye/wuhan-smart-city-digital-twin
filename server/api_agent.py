@@ -10,17 +10,21 @@ from fastapi import Request as FastAPIRequest
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from server.context_engineering import get_artifact_store
 from server.critic import audit_commute_constraints
 from server.http_client import get_http_client
 from server.rag import get_rag_engine
+from server.sandbox import run_python_calc_sandbox
 from server.spatial import fetch_live_city_pulse, isochrone_reachable_search, route_corridor_search
 from server.supervisor_graph import (
     SUB_AGENTS as SUPERVISOR_SUB_AGENTS,
+    TOOL_GOVERNANCE,
+    TOOL_SCHEMAS,
     get_supervisor,
     get_supervisor_checkpointer,
     stream_supervisor_sse,
 )
-from server.telemetry import recent_traces
+from server.telemetry import get_trace_tree, recent_traces
 
 router = APIRouter()
 
@@ -117,6 +121,46 @@ async def unified_agent_traces(limit: int = Query(default=60, ge=1, le=200), pre
 async def unified_agent_traces_report(limit: int = Query(default=300, ge=1, le=1000)):
     from server.telemetry import trace_report
     return trace_report(limit=limit)
+
+
+@router.get("/api/agent/traces/{trace_id}")
+async def unified_agent_trace_tree(trace_id: str):
+    tree = get_trace_tree(trace_id)
+    if not tree:
+        raise HTTPException(404, "未找到该 Trace 执行树")
+    return tree
+
+
+class SandboxCalcRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=3000)
+    variables: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/api/agent/sandbox/calc")
+async def unified_agent_sandbox_calc(body: SandboxCalcRequest):
+    return run_python_calc_sandbox(body.code, variables=body.variables)
+
+
+@router.get("/api/agent/artifacts/{artifact_id}")
+async def unified_agent_artifact_read(
+    artifact_id: str,
+    section: str = Query(default="", max_length=100),
+    query: str = Query(default="", max_length=80),
+):
+    res = get_artifact_store().read_section(artifact_id, section=section, query=query)
+    if not res.get("ok"):
+        raise HTTPException(404, res.get("error") or "未找到 Artifact")
+    return res
+
+
+@router.get("/api/agent/governance")
+async def unified_agent_governance():
+    return {
+        "totalTools": len(TOOL_SCHEMAS),
+        "governedTools": len(TOOL_GOVERNANCE),
+        "tools": TOOL_GOVERNANCE,
+        "artifactStore": get_artifact_store().stats(),
+    }
 
 
 @router.get("/api/agent/threads")

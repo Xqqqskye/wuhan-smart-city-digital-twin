@@ -344,6 +344,12 @@ defineExpose({ runFromAssistant, runEvaluate, getContext });
 
       <!-- TAB 2: RANKING & TRI-STATE VERDICT -->
       <template v-else-if="activeTab === 'ranking' && report">
+        <div v-if="report.orchestration" class="orch-strip">
+          <span>并行隔离 Subagent ×{{ report.orchestration.subagentCount }}</span>
+          <span>上下文噪音 <b>-{{ report.orchestration.contextIsolationSavingsPct }}%</b></span>
+          <span>{{ report.orchestration.rawSubagentTokensTotal }}→{{ report.orchestration.orchestratorBriefTokensTotal }} tok</span>
+        </div>
+
         <div class="verdict-banner" :class="report.verdict.decisionMode">
           <div class="verdict-top">
             <span class="verdict-badge">{{ report.verdict.badge }}</span>
@@ -758,6 +764,21 @@ defineExpose({ runFromAssistant, runEvaluate, getContext });
   color: #991b1b;
   font-size: 12px;
 }
+
+.orch-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  color: #115e59;
+  font-size: 11px;
+  font-family: ui-monospace, monospace;
+}
+.orch-strip b { color: #0f766e; }
 
 .verdict-banner {
   padding: 12px 14px;

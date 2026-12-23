@@ -5,7 +5,7 @@
 ![B2B](https://img.shields.io/badge/B2B%20Decision-EV%20%26%20Retail%20Site%20Selection%20ROI-0d9488)
 ![RAG](https://img.shields.io/badge/Hybrid%20RAG-5--Table%20SQLite%20(1%2C184%20Places)-2563eb)
 ![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%202025--06--18-7c3aed)
-![Eval](https://img.shields.io/badge/Eval-106%20Unit%2FAPI%20%7C%20ChinaTravel%2093.3%25-16a34a)
+![Eval](https://img.shields.io/badge/Eval-114%20Unit%2FAPI%20%7C%20ChinaTravel%2093.3%25-16a34a)
 
 > **一句话定位**：面向武汉市 **B 端商业选址 / 新能源超充站投资决策** 与智慧出行的 **WebGIS 3D 数字孪生 + 统一多智能体编排平台**。  
 > 系统将 **1 个主管编排智能体 + 5 个领域专家（含 B 端空间选址与投资精算专家）+ 1 个共享质检反思智能体** 收口到同一套自研持久化 Python `StateGraph` 运行时，共享 **5 表时空混合 RAG（1,184 条真实武汉实体 + 湖北分时电价/商业选址政策库）、临时/稳定分层长期记忆、真实路网空间推理（路线走廊缓冲区 / 等时圈 / 竞品去重勘察）、高德 5 通道 TMC 实时动态数据源、确定性三档财务 ROI 与三态硬约束门控、HITL 人工踏勘审批与 Checkpoint 回滚、标准 Streamable HTTP MCP 协议与 OpenTelemetry 追踪体系**。
@@ -14,13 +14,14 @@
 
 | 维度 | 实测结果 | 验证方式 |
 | :--- | :--- | :--- |
-| **B 端选址实时勘察与 ROI 精算** | 并发探查高德真实竞品/载体/写字楼/住宅 + 确定性三档敏感性 ROI + 三态无解门控（`unsat` 拒绝编造）+ HITL 踏勘重算 Diff 与 Checkpoint 回滚 | [test_siting.py](server/test_siting.py) |
-| **工具裁剪 Token 节省** | 每轮工具 Schema Token `2,301 → 702.9`（**-69.5%**），16 轮成本 **-51.2%** | [ablation_eval.py](server/eval/ablation_eval.py) |
-| **路由与跨领域工具隔离** | 多专家路由准确率 **100%**，跨领域工具防误触隔离 **100%**（0 Badcase） | [metrics_report.json](server/eval/metrics_report.json) |
+| **上下文工程（Offloading / Pinned / KV-Cache）** | 工具输出落盘压缩 **-98.7%**（`45.6K→0.6K chars`）；16 轮长对话数值约束召回 **`0%→100%`**；6 轮 KV-Cache 静态前缀复用 **`0%→93.4%`**（Prompt 计费 **-62.6%**） | [trajectory_eval.py](server/eval/trajectory_eval.py) |
+| **并行隔离 Subagent 与安全计算沙箱** | 5 候选选址并行隔离上下文噪音 **-88.6%**（`4,873→556 tok`）；AST 受限 Python 沙箱 NPV/IRR 精度 **100%（10/10）**、逃逸拦截 **100%（5/5）** | [agent_engineering_report.json](server/eval/agent_engineering_report.json) |
+| **28 工具动态裁剪与轨迹自进化** | 每轮工具 Schema Token `2,881 → 664.7`（**-76.9%**）；失败驱动修复 6 处路由缺陷后 75 轨迹运行时 **`Pass^5: 0.60→1.00`**、**`Tool F1: 0.47→1.00`** | [trajectory_eval.py](server/eval/trajectory_eval.py) |
+| **B 端选址实时勘察与 HITL 审批** | 高德多图层并发勘察 + 确定性三档 ROI + 三态无解门控（`unsat` 拒绝编造）+ Dry-Run 预演、幂等审批与 SQLite Checkpoint 回滚 | [test_siting.py](server/test_siting.py) |
 | **5 表混合 RAG 事实增益** | 武汉真实票价 / 闭馆 / 预约 / 非正餐过滤准确度 **0% → 100%（12/12）** | [ablation_eval.py](server/eval/ablation_eval.py) |
 | **长会话防卡死与响应提速** | 历史压缩 + 进度占位语过滤 + 持久连接复用 + 首字节重试，20 条长历史单轮 `19.9s（卡死）→ ~2.0s` | [test_history_compaction.py](server/test_history_compaction.py) |
 | **外部权威基准（ChinaTravel 武汉）** | 未修改官方校验器盲测 **93.33%（14/15，human 9/9）** vs 纯 LLM 基线 **0%（0/15）** | [chinatravel_wuhan_report.json](server/eval/chinatravel_wuhan_report.json) |
-| **工程回归保障** | Python 单测 **73/73** + Node 单测 **33/33**（共 **106/106**）+ 平台 TDAD **14/14** 全部通过 | `pnpm test:all` |
+| **工程回归保障** | Python 单测 **81/81** + Node 单测 **33/33**（共 **114/114**）+ 平台 TDAD **14/14** + `ablation_eval` 0 Badcase | `pnpm test:all` |
 
 ---
 
@@ -172,7 +173,14 @@ flowchart LR
 - **多图层高德实时勘察 + 空间去重聚类**：针对武汉 8 大预置核心板块或任意自定义点位，并发拉取高德 v5 竞品（`011100` 充电站 / `050500` 茶饮咖啡，75m 同场站子 POI 自动去重聚类）、物理可落地载体（`150900` 停车场 / 商圈底商）、写字楼、住宅、购物中心、地铁站与实时主干道拥堵指数，内置 QPS 并发门控与 15 分钟图层缓存。
 - **确定性五维评分 + 三档财务敏感性 ROI（零 LLM 算账）**：纯 Python 确定性计算 CAPEX 拆解、固定成本及 **保守 / 中性 / 乐观** 三档产出、月净现金流、静态回本周期与年化 ROI，口径直接溯源 **《鄂发改价管〔2024〕77号》** 与 **武汉夏季 14:00–17:00 低谷「三小时挪移」** 官方政策。
 - **三态硬约束门控（绝不编造达标方案）**：严格区分 `approved_candidate`（绿灯立项）、`needs_tradeoff`（达标需踏勘）与 `unsat`（预算 / 回本周期 / 竞品上限无解时输出逐项冲突诊断及一键松弛建议）。
-- **HITL 人工现场踏勘与 Checkpoint 回滚**：前端 3 标签页工作台（`1. 参数配置` / `2. 选址榜单` / `3. ROI 与踏勘`）支持录入现场实测车位月租、箱变增容费与日产出，实时重算前后 Diff、批准立项/驳回重筛并持久化至 `SQLiteCheckpointer`，随时一键回滚至历史版本；点击候选板块同步在 3D 地图渲染覆盖圈、竞品红标与载体蓝标。
+- **HITL 人工现场踏勘与 Checkpoint 回滚**：前端 3 标签页工作台（`1. 参数配置` / `2. 选址榜单` / `3. ROI 与踏勘`）支持录入现场实测车位月租、箱变增容费与日产出，实时重算前后 Diff、Dry-Run 预演、幂等审批（`idempotencyKey`）并持久化至 `SQLiteCheckpointer`，随时一键回滚至历史版本；点击候选板块同步在 3D 地图渲染覆盖圈、竞品红标与载体蓝标。
+
+### 4.6 生产级 Agent 工程底座（Context Engineering · Durable Loop · Safe Sandbox · Isolated Subagents）
+
+- **上下文工程（[server/context_engineering.py](server/context_engineering.py)）**：SQLite WAL `ArtifactStore` 自动将超长工具输出/子代理原始数据落盘指针化（`-98.7%` 字符），按需经 `read_artifact` 分节回读；长历史压缩前提取并锚定关键数值约束（预算/回本/租金/枪数/板块名，16 轮召回 `0% → 100%`）；静态系统前缀与动态尾轮后缀解耦，配合规范化 Tool Schema 排序将 6 轮 KV-Cache 前缀复用提升至 `93.4%`。
+- **Durable Loop 熔断与工具副作用治理**：`StateGraph` 运行时原生支持 `max_steps`、`max_token_budget` 与 `max_repeat_node` 三重熔断（死循环率 `0%`）；全量 28 个工具均在 `TOOL_GOVERNANCE` 中标注 `read_only / write_reversible / write_irreversible`、幂等与 Dry-Run 能力。
+- **受限 Python 财务/空间计算沙箱（[server/sandbox.py](server/sandbox.py)）**：AST 白名单校验、禁 `import/eval/open/while/__dunder__`，内置 `npv/irr/payback_months/compound_growth/haversine_m`，10 项复杂财务精算 `100%` 精确、5 类恶意逃逸 `100%` 拦截。
+- **上下文隔离的并行 Subagent 编排**：`evaluate_site_selection` 作为 Orchestrator 并行扇出 N 个 `SiteAuditorSubagent`，子代理内部消化高德多图层原始数据并落盘 Artifact，仅向上返回严格 Pydantic Schema `SiteAuditBrief`（5 候选噪音隔离 `-88.6%`）。
 
 ---
 
@@ -180,9 +188,10 @@ flowchart LR
 
 ### 5.1 三层工程评测 + 可观测闭环
 
-- **第一层（确定性单测，共 106 项）**：Python **73 项**（`test_siting.py`、`test_history_compaction.py`、`test_memory_multiturn_eval.py`、`test_spatial.py`、`test_supervisor_graph.py`、`test_critic_and_mcp.py`、`test_rag.py`、`test_travel.py`、`test_state_graph.py`、`test_api_hardening.py`）+ Node **33 项**（`tests/*.test.mjs`，含网关鉴权/限流/SSE 断连取消与 `/api/siting` 安全分类测试）。
-- **第二层（任务与多轮评测）**：
-  - 全平台 4-Agent TDAD 基准：[server/eval_agent_platform.py](server/eval_agent_platform.py)（**14/14，100%**）
+- **第一层（确定性单测，共 114 项）**：Python **81 项**（`test_agent_engineering.py`、`test_siting.py`、`test_history_compaction.py`、`test_llm_resilience.py`、`test_memory_multiturn_eval.py`、`test_spatial.py`、`test_supervisor_graph.py`、`test_critic_and_mcp.py`、`test_rag.py`、`test_travel.py`、`test_state_graph.py`、`test_api_hardening.py`）+ Node **33 项**（`tests/*.test.mjs`）。
+- **第二层（任务、轨迹与多轮评测）**：
+  - 6 维 Agent 工程与轨迹评测：[server/eval/trajectory_eval.py](server/eval/trajectory_eval.py)（75 轨迹 `Pass@1 / Pass@5 / Pass^5`、Tool F1、KV-Cache 前缀复用、Subagent 降噪、帕累托前沿与失败驱动自进化，结果见 [agent_engineering_report.json](server/eval/agent_engineering_report.json)）
+  - 全平台 TDAD 基准：[server/eval_agent_platform.py](server/eval_agent_platform.py)（**14/14，100%**）
   - 多轮指代承接与抗记忆污染：[server/eval/multi_turn_eval.py](server/eval/multi_turn_eval.py)（**6/6，100%**）
   - Badcase 7 类自动归因与成本核算：[server/eval/badcase.py](server/eval/badcase.py)、[server/eval/cost.py](server/eval/cost.py)
 - **第三层（在线 Tracing & 成本报表）**：[server/telemetry.py](server/telemetry.py) 记录全链路 OpenTelemetry Span 并持久化至 SQLite WAL（`agent_traces.db`），通过 `GET /api/agent/traces/report` 输出各节点 **P50/P95 延迟、错误率、Token 与 DashScope CNY 成本**，支持 OTLP 一键导出到 **Arize Phoenix**。
@@ -202,7 +211,10 @@ python -m server.eval_agent_platform
 # 运行消融对照实验 + 多轮指代/抗污染评测 + Badcase/成本报告
 python -m server.eval.ablation_eval
 
-# 运行全部 Python 单元测试（73 项；自动选择带依赖的解释器，可用 PYTHON=... 覆盖）
+# 运行 6 维 Agent 工程与轨迹评测（输出 server/eval/agent_engineering_report.json）
+python -m server.eval.trajectory_eval
+
+# 运行全部 Python 单元测试（81 项；自动选择带依赖的解释器，可用 PYTHON=... 覆盖）
 pnpm test:py
 
 # 运行 Node 网关与前端工具单元测试（33 项）
@@ -263,7 +275,8 @@ pnpm test:all
 | `/api/agent/city/pulse` | `GET` | 武汉真实动态城市脉搏（高德 5 通道 TMC + 天气 + Open-Meteo AQI/降水 + 限行） |
 | `/api/agent/commute/audit` | `POST` | 多约束出行核验（过江限行 + 目的地闭馆/预约） |
 | `/api/agent/memory` / `/api/agent/memory/sync` | `GET` / `POST` | 统一 SQLite 分层记忆查询与前端画像同步 |
-| `/api/agent/traces` / `/api/agent/traces/report` | `GET` | OpenTelemetry SQLite 持久化 Span 追踪与 P50/P95/Token/CNY 成本报表 |
+| `/api/agent/traces` / `/api/agent/traces/report` / `/api/agent/traces/{trace_id}` | `GET` | OpenTelemetry SQLite 持久化 Span 追踪、P50/P95/CNY 成本报表与单次 Trace 执行树回放 |
+| `/api/agent/governance` / `/api/agent/artifacts/{id}` / `/api/agent/sandbox/calc` | `GET` / `POST` | 28 工具读写副作用治理矩阵、落盘 Artifact 分节读取与安全 Python 财务/空间计算沙箱 |
 | `/api/agent/threads` / `/api/agent/threads/{id}/history` | `GET` | 对话 Supervisor 状态图 Checkpoint 历史 |
 | `/api/siting/catalog` / `/api/siting/evaluate` | `GET` / `POST` | B 端选址场景目录与高德多图层勘察 + 确定性三档 ROI + 三态硬约束门控评估 |
 | `/api/siting/hitl` / `/api/siting/rollback` / `/api/siting/threads` | `POST` / `GET` | HITL 现场踏勘覆写重算 Diff、立项审批/驳回与 SQLite Checkpoint 历史回滚 |
@@ -276,28 +289,30 @@ pnpm test:all
 ```text
 .
 ├─ server/
-│  ├─ supervisor_graph.py       # 统一 Python Supervisor StateGraph（1+5+1 核心智能体 + 历史压缩 + 多轮指代承接）
-│  ├─ siting.py                 # B 端商业选址/超充站布点引擎（高德多图层勘察 + 确定性三档 ROI + 三态门控 + HITL 回滚）
+│  ├─ supervisor_graph.py       # 统一 Python Supervisor StateGraph（1+5+1 核心智能体 + KV 前缀优化 + 历史压缩）
+│  ├─ context_engineering.py    # Context Engineering 运行时（SQLite Artifact 落盘指针化 + 数值锚定压缩 + KV-Cache 前缀构造）
+│  ├─ sandbox.py                # AST 受限 Python 财务/空间计算沙箱（npv/irr/payback/haversine，零 I/O）
+│  ├─ siting.py                 # B 端选址引擎（并行隔离 Subagent 编排 + 确定性三档 ROI + 三态门控 + Dry-Run/幂等 HITL）
 │  ├─ api_siting.py             # `/api/siting/*` 选址评估、HITL 踏勘审批与 Checkpoint 回滚路由
 │  ├─ spatial.py                # 沿真实路线缓冲区检索、真实路网等时圈与高德 5 通道 TMC 实时城市脉搏
 │  ├─ travel.py                 # FastAPI 应用装配 + 多日行程 StateGraph 子图与 `/api/travel/*` 行程路由
-│  ├─ api_agent.py              # `/api/agent/*`、`/api/qwen*` 统一智能体路由（对话/SSE/追踪/记忆/空间工具）
+│  ├─ api_agent.py              # `/api/agent/*`、`/api/qwen*` 统一智能体路由（对话/SSE/Trace树/Artifact/沙箱/治理）
 │  ├─ api_rag.py                # `/api/travel/rag/*` 混合 RAG 知识与记忆路由
 │  ├─ http_client.py            # 进程级共享 httpx 连接池（lifespan 管理）
-│  ├─ state_graph.py            # 自研 StateGraph + SQLite WAL Checkpointer（HITL / 回滚）
+│  ├─ state_graph.py            # 自研 StateGraph（步数/Token/防死循环熔断 + SQLite WAL Checkpointer）
 │  ├─ critic.py                 # 共享 Critic：5 维 Rubric、Grounding、通勤约束核验、元认知
 │  ├─ rag.py                    # 5 表 SQLite 时空混合 RAG（FTS5 BM25 + 向量 RRF + 临时/稳定记忆分层 + 负反馈）
 │  ├─ mcp_server.py             # 标准 Streamable HTTP MCP Server（10 Tools / 9 Resources / 1 Prompt）
-│  ├─ telemetry.py              # OpenTelemetry + SQLite 持久化 Span 追踪与 P50/P95/CNY 成本报表
-│  ├─ eval/                     # 消融对照（ablation_eval）、多轮评测（multi_turn_eval）、ChinaTravel 武汉基准（chinatravel_wuhan_eval）、cost 与 badcase 归因
+│  ├─ telemetry.py              # OpenTelemetry + SQLite 持久化 Span 树追踪与 P50/P95/CNY 成本报表
+│  ├─ eval/                     # 6 维轨迹评测（trajectory_eval）、失败驱动自进化（self_evolution）、消融对照、多轮与 ChinaTravel 基准
 │  ├─ gateway.mjs               # 薄 Node.js 边缘网关（静态托管 + 对 /api/agent|travel|siting 代理统一鉴权限流 + 断连取消上游）
 │  ├─ cityGateway.mjs           # 边缘安全中间件、高德/天行 Key 隔离代理、MCP 客户端与联网搜索
 │  ├─ securityAndMetrics.mjs    # Origin/Token 校验、IP 限流、每日配额与运行指标
-│  ├─ eval_agent_platform.py    # 全平台 4-Agent TDAD 离线评测（14 项）
+│  ├─ eval_agent_platform.py    # 全平台 TDAD 离线评测（14 项）
 │  ├─ eval_travel.py            # 多日行程专项 TDAD 评测（7 项）
 │  ├─ scripts/import_chinatravel.py  # ChinaTravel-Sandbox 真实数据导入与纠偏脚本
 │  ├─ data/                     # wuhan_knowledge.json（2026 官方核验 + 湖北分时电价/选址政策）+ chinatravel_wuhan.json
-│  └─ test_*.py                 # 73 项后端单元测试（含选址 ROI/HITL 与历史压缩防卡死测试）
+│  └─ test_*.py                 # 81 项后端单元测试（覆盖 6 维工程能力、选址 ROI/HITL 与防卡死回归）
 ├─ src/
 │  ├─ components/               # SitingStudio（B 端选址 3 标签页工作台）、QwenAssistant、SceneViewer3D、BannerBar、TravelStudio 等
 │  ├─ pages/                    # PlatformPage 极简主工作台（空间选址决策 + 出行规划 + 空间图层）

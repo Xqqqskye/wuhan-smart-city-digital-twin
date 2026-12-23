@@ -1,0 +1,65 @@
+[
+  {
+    "caseId": "evo-001-multiday-transit-bleed",
+    "failureType": "routing",
+    "input": {
+      "query": "帮我规划武汉2天1晚自由行，预算1500，全程坐公交地铁"
+    },
+    "observedBug": "早期路由在多日游请求提到'坐公交地铁'时误激活 commute_agent 并注入单次 plan_trip",
+    "expectedInvariant": {
+      "expectedAgentId": "itinerary_agent",
+      "mustIncludeTools": [
+        "plan_itinerary"
+      ],
+      "mustExcludeTools": [
+        "plan_trip"
+      ]
+    },
+    "fixRule": "itinerary_agent 命中且未出现点对点'从A到B怎么走'句式时剔除 commute_agent",
+    "capturedAt": "2026-12-24 00:35:55"
+  },
+  {
+    "caseId": "evo-002-zero-competitor-falsy-bug",
+    "failureType": "siting_constraint",
+    "input": {
+      "scenario": "ev_charging",
+      "candidates": [
+        "光谷软件园"
+      ],
+      "maxBudgetWan": 150,
+      "maxPaybackMonths": 48,
+      "exclusionRadiusM": 800,
+      "maxCompetitorsInRadius": 0
+    },
+    "observedBug": "早期 _score_candidate 用 `constraints.get('maxCompetitorsInRadius') or 6` 导致 0 竞品上限被回退为 6",
+    "expectedInvariant": {
+      "expectedDecisionMode": "unsat",
+      "mustTriggerViolations": [
+        "max_competitors"
+      ]
+    },
+    "fixRule": "对数值 0 约束统一采用 `is not None` 判空，严禁使用 truthy `or` 回退",
+    "capturedAt": "2026-12-24 00:35:55"
+  },
+  {
+    "caseId": "evo-003-siting-precedence",
+    "failureType": "routing",
+    "input": {
+      "query": "光谷软件园和徐东商圈建12枪超充站选址评估，顺便算回本"
+    },
+    "observedBug": "选址问题包含'商圈/充电站'时易被 map_agent/commute_agent 抢占路由",
+    "expectedInvariant": {
+      "expectedAgentId": "siting_agent",
+      "mustIncludeTools": [
+        "evaluate_site_selection",
+        "python_calc_sandbox"
+      ],
+      "mustExcludeTools": [
+        "plan_trip",
+        "plan_itinerary"
+      ]
+    },
+    "fixRule": "siting_agent 命中商业选址/超充布点意图时拥有最高路由优先级并隔离出行工具",
+    "capturedAt": "2026-12-24 00:35:55"
+  }
+]

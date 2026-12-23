@@ -55,10 +55,11 @@ class CheckpointRecord:
 class GraphRunResult:
     thread_id: str
     checkpoint_id: str
-    status: str  # "interrupted" | "completed"
+    status: str  # "interrupted" | "completed" | "halted_max_steps" | "halted_token_budget" | "halted_loop_detected"
     next_node: str
     state: dict[str, Any]
     visited_nodes: list[str]
+    halt_reason: str | None = None
 
 
 class SQLiteCheckpointer:
@@ -289,6 +290,8 @@ class StateGraph:
         metadata: dict[str, Any] | None = None,
         on_event: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
         max_steps: int = 24,
+        max_token_budget: int | None = None,
+        max_repeat_node: int = 6,
     ) -> GraphRunResult:
         async def _emit(payload: dict[str, Any]) -> None:
             if on_event is not None:
@@ -320,10 +323,39 @@ class StateGraph:
         visited: list[str] = []
         last_checkpoint_id = parent_id or ""
         first_node = True
+        sig_counts: dict[str, int] = {}
 
-        for _ in range(max_steps):
+        for step_idx in range(max_steps):
             if not current or current == END:
                 break
+            # Anti-infinite-loop detection on repeated (node, step-signature)
+            step_sig = f"{current}:{state.get('_loop_signature', '')}"
+            sig_counts[step_sig] = sig_counts.get(step_sig, 0) + 1
+            if max_repeat_node > 0 and sig_counts[step_sig] > max_repeat_node:
+                reason = f"loop_detected:{current} repeated >{max_repeat_node}x"
+                state["_halt_reason"] = reason
+                if self.checkpointer:
+                    rec = self.checkpointer.put(
+                        tid,
+                        node=current,
+                        next_node=END,
+                        status="halted_loop_detected",
+                        state=state,
+                        metadata={**(metadata or {}), "halt_reason": reason, "visited": list(visited)},
+                        parent_id=parent_id,
+                    )
+                    last_checkpoint_id = rec.checkpoint_id
+                await _emit({"type": "guard_halt", "reason": reason, "node": current})
+                return GraphRunResult(
+                    thread_id=tid,
+                    checkpoint_id=last_checkpoint_id,
+                    status="halted_loop_detected",
+                    next_node=END,
+                    state=state,
+                    visited_nodes=visited,
+                    halt_reason=reason,
+                )
+
             # Pause before interrupt_before nodes unless we are explicitly resuming at this node.
             if respect_interrupts and current in self._interrupt_before and not (resume and first_node):
                 if self.checkpointer:
@@ -354,6 +386,34 @@ class StateGraph:
                 state.update(update)
             visited.append(current)
             await _emit({"type": "node_end", "node": current})
+
+            # Token-budget circuit breaker
+            tokens_used = int(state.get("_tokens_used") or 0)
+            if max_token_budget is not None and tokens_used > max_token_budget:
+                reason = f"token_budget_exceeded:{tokens_used}>{max_token_budget}"
+                state["_halt_reason"] = reason
+                if self.checkpointer:
+                    rec = self.checkpointer.put(
+                        tid,
+                        node=current,
+                        next_node=END,
+                        status="halted_token_budget",
+                        state=state,
+                        metadata={**(metadata or {}), "halt_reason": reason, "visited": list(visited)},
+                        parent_id=parent_id,
+                    )
+                    last_checkpoint_id = rec.checkpoint_id
+                await _emit({"type": "guard_halt", "reason": reason, "node": current})
+                return GraphRunResult(
+                    thread_id=tid,
+                    checkpoint_id=last_checkpoint_id,
+                    status="halted_token_budget",
+                    next_node=END,
+                    state=state,
+                    visited_nodes=visited,
+                    halt_reason=reason,
+                )
+
             nxt = self._next_node(current, state)
 
             if self.checkpointer and (nxt == END or nxt in self._interrupt_before):
@@ -380,6 +440,30 @@ class StateGraph:
                     )
 
             current = nxt
+            if step_idx == max_steps - 1 and current and current != END:
+                reason = f"max_steps_exceeded:{max_steps}"
+                state["_halt_reason"] = reason
+                if self.checkpointer:
+                    rec = self.checkpointer.put(
+                        tid,
+                        node=visited[-1] if visited else current,
+                        next_node=current,
+                        status="halted_max_steps",
+                        state=state,
+                        metadata={**(metadata or {}), "halt_reason": reason, "visited": list(visited)},
+                        parent_id=parent_id,
+                    )
+                    last_checkpoint_id = rec.checkpoint_id
+                await _emit({"type": "guard_halt", "reason": reason, "node": current})
+                return GraphRunResult(
+                    thread_id=tid,
+                    checkpoint_id=last_checkpoint_id,
+                    status="halted_max_steps",
+                    next_node=current,
+                    state=state,
+                    visited_nodes=visited,
+                    halt_reason=reason,
+                )
 
         return GraphRunResult(
             thread_id=tid,
